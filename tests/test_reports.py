@@ -66,6 +66,15 @@ class TestEngineVectors(unittest.TestCase):
 
 
 class TestReports(unittest.TestCase):
+    """규칙 기반 리포트 검증. AI 모드는 아래 TestAIFallback에서 따로 본다."""
+
+    def setUp(self):
+        self._gemini_key = os.environ.pop("GEMINI_API_KEY", None)
+
+    def tearDown(self):
+        if self._gemini_key is not None:
+            os.environ["GEMINI_API_KEY"] = self._gemini_key
+
     CASES = [
         ("여성 양력 시간", dict(year=1990, month=1, day=4, time="18:16", gender="F")),
         ("남성 양력 시간", dict(year=1985, month=7, day=15, time="03:20", gender="M")),
@@ -222,7 +231,8 @@ class TestServer(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls):
-        env = dict(os.environ, PORT=str(cls.PORT), HOST="127.0.0.1")
+        env = {k: v for k, v in os.environ.items() if k != "GEMINI_API_KEY"}
+        env.update(PORT=str(cls.PORT), HOST="127.0.0.1")
         cls.proc = subprocess.Popen([sys.executable, os.path.join(ROOT, "server.py")],
                                     env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         for _ in range(40):
