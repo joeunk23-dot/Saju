@@ -3367,7 +3367,10 @@ def _ai_chunk(chart, base, idxs, api_key, prompt, deadline):
         paras = [p for p in paras if p]
         if len(paras) < AI_MIN_PARAGRAPHS:
             continue
-        if sum(len(p) for p in paras) < AI_MIN_CHAPTER_CHARS:
+        rule_chars = sum(len(p) for p in ((base["chapters"][idx] or {}).get("paragraphs") or []))
+        # AI가 규칙 모드보다 눈에 띄게 얇으면 교체하지 않는다(분량이 줄어드는 교체는 품질 후퇴).
+        need = max(AI_MIN_CHAPTER_CHARS, int(rule_chars * 0.8))
+        if sum(len(p) for p in paras) < need:
             continue
         out[idx] = paras
     return out, ("" if out else "rejected")
