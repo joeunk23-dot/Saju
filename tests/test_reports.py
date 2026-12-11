@@ -225,6 +225,101 @@ class TestAIFallback(unittest.TestCase):
                 os.environ["GEMINI_API_KEY"] = old
 
 
+class TestReportDepth(unittest.TestCase):
+    """규칙 모드도 챕터마다 문단이 비지 않도록 충분한 분량을 갖추는지(품질 가드)."""
+
+    CASES = [
+        dict(year=1990, month=1, day=4, time="18:16", gender="F"),
+        dict(year=1985, month=7, day=15, time="03:20", gender="M"),
+        dict(year=1993, month=11, day=22, time=None, gender="F", time_unknown=True),
+    ]
+
+    def test_each_chapter_has_depth(self):
+        old = os.environ.pop("GEMINI_API_KEY", None)
+        try:
+            for case in self.CASES:
+                for topic in ("marriage", "newyear", "nature"):
+                    status, out = site_api.handle_report(payload(topic=topic, **case))
+                    self.assertEqual(status, 200, out)
+                    rep = out["report"]
+                    with self.subTest(case=case, topic=topic):
+                        self.assertGreaterEqual(rep["chars"], 3400)
+                        lens = [sum(len(p) for p in ch["paragraphs"]) for ch in rep["chapters"]]
+                        self.assertGreaterEqual(min(lens), 600, lens)
+                        self.assertLessEqual(max(lens), 2200, lens)
+                        for ch in rep["chapters"]:
+                            self.assertGreaterEqual(len(ch["paragraphs"]), 4)
+        finally:
+            if old:
+                os.environ["GEMINI_API_KEY"] = old
+
+
+class TestQuotaFallback(unittest.TestCase):
+    """무료 한도(429)가 찾을 때 20초를 끌지 않고 즉시 규칙 모드로 내려가는지."""
+
+    def setUp(self):
+        self.chart = engine.build_chart({"year": 1990, "month": 1, "day": 4, "time": "18:16",
+                                         "gender": "F", "calendar": "solar", "time_unknown": False,
+                                         "time_basis": "standard"})
+        self.base = ip.build_report(self.chart, "marriage")
+        self._old_key = os.environ.get("GEMINI_API_KEY")
+        self._old_call = ip._gemini_call
+        self._old_cool = ip.GEMINI_COOLDOWN
+        os.environ["GEMINI_API_KEY"] = "test-key"
+        ip._reset_gemini_state()
+        self.calls = []
+
+    def tearDown(self):
+        ip._gemini_call = self._old_call
+        ip.GEMINI_COOLDOWN = self._old_cool
+        ip._reset_gemini_state()
+        if self._old_key is None:
+            os.environ.pop("GEMINI_API_KEY", None)
+        else:
+            os.environ["GEMINI_API_KEY"] = self._old_key
+
+    def _quota_error(self, model):
+        self.calls.append(model)
+        return urllib.error.HTTPError(
+            "https://example.invalid", 429, "Too Many Requests", {},
+            __import__("io").BytesIO(b'{"error":{"code":429,"message":"You exceeded your current quota"}}'))
+
+    def test_quota_exhausted_falls_back_immediately(self):
+        def fake_call(prompt, api_key, timeout=None, model=None):
+            raise self._quota_error(model)
+        ip._gemini_call = fake_call
+        t0 = time.monotonic()
+        out = ip.apply_ai(self.chart, self.base)
+        elapsed = time.monotonic() - t0
+        self.assertEqual(out["mode"], "rule")
+        self.assertEqual(out["ai_reason"], "quota")
+        self.assertLess(elapsed, 2.0, f"429 폴백이 {elapsed:.2f}초 걸렸습니다")
+        self.assertEqual(len(out["chapters"]), 6)
+
+    def test_cooled_models_are_skipped_on_next_request(self):
+        def fake_call(prompt, api_key, timeout=None, model=None):
+            raise self._quota_error(model)
+        ip._gemini_call = fake_call
+        ip.apply_ai(self.chart, self.base)
+        self.assertTrue(self.calls, "첫 요청은 모델을 확인해야 합니다")
+        first_round = len(self.calls)
+        self.calls.clear()
+        t0 = time.monotonic()
+        out = ip.apply_ai(self.chart, self.base)
+        elapsed = time.monotonic() - t0
+        self.assertEqual(out["mode"], "rule")
+        self.assertEqual(out["ai_reason"], "cooling")
+        self.assertEqual(self.calls, [], "쿨다운된 모델을 다시 호출했습니다")
+        self.assertLess(elapsed, 0.5, f"쿨다운 폴백이 {elapsed:.2f}초 걸렸습니다")
+        self.assertGreaterEqual(first_round, 3)
+
+    def test_retired_models_not_in_chain(self):
+        models = ip._gemini_models()
+        for dead in ("gemini-2.0-flash", "gemini-2.5-flash", "gemini-2.5-flash-lite"):
+            self.assertNotIn(dead, models)
+        self.assertIn("gemini-3.5-flash-lite", models)
+
+
 class TestServer(unittest.TestCase):
     PORT = 8799
     proc = None

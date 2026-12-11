@@ -13,6 +13,7 @@
 import json
 import os
 import re
+import threading
 import time
 import urllib.error
 import urllib.parse
@@ -1115,6 +1116,87 @@ def _spouse_star_element(chart, star):
     return "", ""
 
 
+def _elem_rel(dm_elem, elem):
+    """일간 오행 기준으로 다른 오행이 하는 일."""
+    if not elem:
+        return ""
+    if elem == dm_elem:
+        return "같은"
+    if engine.ELEM_GEN.get(elem) == dm_elem:
+        return "나를 낳는"
+    if engine.ELEM_GEN.get(dm_elem) == elem:
+        return "내가 낳는"
+    if engine.ELEM_CTL.get(elem) == dm_elem:
+        return "나를 누르는"
+    if engine.ELEM_CTL.get(dm_elem) == elem:
+        return "내가 누르는"
+    return ""
+
+
+PALACE_REL_SCENE = {
+    "나를 낳는": {
+        "head": "배우자 자리가 나를 채워 주는 구조",
+        "body": ("생활에서 먼저 채워 주는 쪽이 상대입니다. 기분이 가라앉은 날 말하지 않아도 눈치채고 밥을 챙기고 주말 일정을 비워 주는 사람이 편합니다. "
+                 "문제는 그 편안함이 굳는다는 것 — 받는 몫이 당연해지면 상대는 어느 순간 '이 사람은 나 없이도 잘 산다'고 판단하고, "
+                 "먼저 마음을 접는 쪽은 늘 그 사람입니다. 한 달에 한 번은 내가 먼저 채우는 날을 정해 두지 않으면, 편안함이 무심함으로 읽힙니다."),
+    },
+    "내가 낳는": {
+        "head": "배우자 자리에 내 기운이 흘러나가는 구조",
+        "body": ("내가 먼저 챙기고 설명하고 길을 만들어 주는 쪽입니다. 상대의 일정을 대신 챙기고, 상대가 모르는 것은 미리 알아봐 두고, "
+                 "관계의 불편한 대화도 내가 먼저 꺼냅니다. 여기까지는 장점인데, 문제는 그 다음입니다. 내가 낸 만큼을 나중에 조용히 계산하게 되고, "
+                 "상대가 같은 방식으로 나를 챙기지 않으면 서운함이 말이 아니라 태도로 나옵니다. 챙긴 일을 한 번도 말하지 않으면 상대는 그 일이 있었는지도 모릅니다."),
+    },
+    "나를 누르는": {
+        "head": "배우자 자리가 나를 조이는 구조",
+        "body": ("상대의 기준과 속도가 내 생활을 정합니다. 어디서 무엇을 먹고 주말에 누구를 만나느냐 같은 사소한 결정에서 상대의 눈치를 먼저 보고, "
+                 "그 눈치를 맞추는 데 익숙해집니다. 문제는 맞춰 주는 동안 쌓이는 피로가 말이 되지 않는다는 것 — 어느 날 갑자기 '이제 안 해'가 나오고, "
+                 "상대는 그날 처음 듣습니다. 맞출 때마다 한 줄씩 말로 남기는 습관이 없으면, 순응은 오래가지 않고 반발로 끝납니다."),
+    },
+    "내가 누르는": {
+        "head": "배우자 자리를 내가 관리하는 구조",
+        "body": ("관계의 규칙을 내가 정합니다. 돈을 어떻게 쓸지, 집을 어떻게 유지할지, 사람을 언제 만날지를 내 기준으로 정리해 두고 "
+                 "상대가 그 안에서 움직이면 편안합니다. 문제는 상대가 그 편안함에 익숙해져 스스로 제안하지 않게 된다는 것 — "
+                 "데이트 코스도, 이사 계획도, 갈등의 해결도 늘 내 몫이 됩니다. 어느 순간 '이 사람은 나 없으면 아무것도 안 한다'는 생각이 들고, "
+                 "그 생각이 존중을 깎습니다. 한 달에 한 번은 결정권을 통째로 넘겨 보세요."),
+    },
+    "같은": {
+        "head": "배우자 자리에 나와 같은 기운이 앉은 구조",
+        "body": ("닮은 사람끼리 붙습니다. 취향과 생활 리듬이 비슷해 초반이 편하고, 말이 길지 않아도 통합니다. 문제는 둘이 같은 방식으로 화를 낸다는 것 — "
+                 "둘 다 물러서지 않으면 조용한 자존심 싸움이 길어지고, 둘 다 말을 아끼면 같은 집에서 각자의 방에 사는 기간이 생깁니다. "
+                 "한쪽이 먼저 말문을 여는 규칙을 정해 두지 않으면, 닮은 점이 관계의 이유가 아니라 피로의 이유가 됩니다."),
+    },
+}
+
+GOD_PASSAGE = {
+    "비견": "동료·친구 모임", "겁재": "경쟁이 붙는 모임이나 동호회",
+    "식신": "취미·요리·기술을 배우는 자리", "상관": "글·콘텐츠·발표하는 자리",
+    "편재": "일과 돈이 오가는 자리, 영업·거래", "정재": "직장·관리하는 일자리",
+    "편관": "책임이 무거운 조직, 소개 자리", "정관": "회사·공적인 자리, 소개",
+    "편인": "배움·전문 공부·온라인 커뮤니티", "정인": "학교·자격·가르치는 자리",
+}
+
+AREA_SCENE = {
+    "재물": "정산·견적·대출 조건을 확인하는 일", "사업": "새로 벌이는 일과 거래처",
+    "직업": "평가·보고·이직 서류", "승진이직": "면접·발령·연봉 협상",
+    "자산관리": "보험·연금·집 문서", "연애": "만남·고백·관계 정리",
+    "결혼": "양가 인사·혼인 일정", "귀인": "도움을 청하는 일",
+    "이사이동": "이사·출장·차량", "공부자격": "시험·자격·강의",
+    "새프로젝트": "새 프로젝트·부업", "휴식재정비": "쉬는 일·병원·정리",
+}
+
+PALACE_HIDDEN_TONE = {
+    "상관": "표면에서는 웃고 넘기지만 속에서는 상대의 말과 행동을 계속 채점합니다",
+    "겁재": "겉으로는 양보하는데 속으로는 '내가 더 냈다'는 계산이 남습니다",
+    "편관": "말하지 않은 채 상대를 시험하고, 기준에 못 미치면 조용히 마음을 닫습니다",
+    "정관": "예의와 약속을 속으로 세고, 어긋난 순간부터 마음의 문을 반쯤 닫습니다",
+    "편재": "지금 있는 사람보다 아직 오지 않은 가능성을 자꾸 떠올립니다",
+    "정재": "생활의 안정을 기준으로 상대를 재고, 흔들리는 사람을 오래 견디지 못합니다",
+    "식신": "편안함을 기준으로 사람을 고르고, 불편한 대화를 미루다 문제를 키웁니다",
+    "편인": "혼자 정리하는 시간이 필요해, 상대는 갑자기 밀려났다는 느낌을 받습니다",
+    "정인": "설명하지 않고 알아주기를 바라고, 못 알아채면 말없이 거리를 둡니다",
+    "비견": "대등함을 원하면서 주도권은 놓지 않으려 합니다",
+}
+
 def build_marriage(chart, name=None):
     nm = _nm(chart, name)
     f = _facts(chart)
@@ -1290,7 +1372,7 @@ def build_marriage(chart, name=None):
     spouse_elem_hint = star_elem or y_pri or gen_me
     why_spouse = []
     why_spouse.append(
-        f"이 사주가 필요로 하는 기운은 {y_pri}·{y_sec}이고, 배우자성의 오행은 {spouse_elem_hint}입니다. "
+        f"이 사주가 필요로 하는 기운은 {y_pri}·{y_sec}이고, 배우자에게서 기대하는 기운은 {spouse_elem_hint}입니다. "
         f"배우자에게서 {ELEM_META.get(spouse_elem_hint, {}).get('kw', '')}의 결이 느껴지고, 함께 있으면 "
         f"{ELEM_META.get(y_pri, {}).get('verb', '')} 힘이 생기는 사람이 오래 편합니다.")
     why_spouse.append(
@@ -1352,6 +1434,241 @@ def build_marriage(chart, name=None):
         risk.append("관계의 큰 위험 신호가 적다는 것은 안정적이라는 뜻이지만, 그만큼 대화를 미루기 쉽다는 뜻이기도 합니다. "
                     "한 달에 한 번은 서로의 요즘을 묻는 시간을 정해 두세요.")
 
+    # --- 심화: 일지의 오행·지장간이 배우자 자리에서 하는 일 --------------------
+    day_elem = engine.element_of_branch(day_branch)
+    day_hidden = ((chart.get("ten_gods") or {}).get("day") or {}).get("hidden") or []
+    hid_bits = [f"{h.get('stem')}({h.get('god')})" for h in day_hidden if h.get("stem")]
+    rel_kind = _elem_rel(dm_elem, day_elem)
+    scene = PALACE_REL_SCENE.get(rel_kind)
+    if scene:
+        hidden_tone = ""
+        for h in day_hidden:
+            tone = PALACE_HIDDEN_TONE.get(h.get("god") or "")
+            if tone:
+                hidden_tone = f" 특히 지장간의 {h.get('god')}{_josa(h.get('god'), '이')} 드러날 때는 {tone}."
+                break
+        palace_extra = (
+            f"{_poss(nm)} 배우자 자리의 기운부터 보겠습니다. 일지 {day_branch}의 오행은 {day_elem}이고, "
+            f"일간 {dm}({dm_elem})에게 '{rel_kind}' 자리입니다. {scene['head']}입니다. {scene['body']} "
+            + (f"지지 {day_branch} 속에는 {', '.join(hid_bits)}{_josa(day_hidden[-1].get('god') or '', '이')} 겹겹이 들어 있습니다. "
+               if hid_bits else "")
+            + f"겉으로 드러난 {day_god} 하나가 전부가 아니라는 뜻입니다. " + hidden_tone
+        ).strip()
+    else:
+        palace_extra = ""
+
+    # --- 심화: 일지와 다른 기둥의 거리 -----------------------------------------
+    pos_name = {"year": "년지", "month": "월지", "hour": "시지"}
+    day_links = []
+    for r in f["rels"]:
+        positions = r.get("positions") or []
+        if "day" not in positions:
+            continue
+        other = next((p for p in positions if p != "day"), None)
+        if other:
+            day_links.append(f"{pos_name[other]}와 {r.get('type')}")
+    same_branch = [pos_name[p] for p in ("year", "month", "hour")
+                   if ((ps.get(p) or {}).get("branch") == day_branch)]
+    sam_partners = []
+    for elem, tri in engine.SAMHAP.items():
+        if day_branch in tri:
+            for p in ("year", "month", "hour"):
+                b = (ps.get(p) or {}).get("branch")
+                if b in tri and b != day_branch:
+                    sam_partners.append((pos_name[p], b, elem))
+    palace_links = []
+    if same_branch:
+        palace_links.append(
+            f"{_join_kr(same_branch)}{_josa(same_branch[-1], '이')} 일지 {day_branch}와 똑같은 글자로 겹쳐 있습니다. "
+            "배우자 자리와 그 기둥의 영역이 같은 사건으로 엮인다는 뜻이라, 부부 문제와 집안·자녀 문제가 따로 오지 않습니다. "
+            "시댁·처가 문제가 부부 싸움으로 번지고, 아이 문제가 관계의 온도를 통째로 바꾸는 식입니다. "
+            "그럴 때 두 문제를 한 자리에서 풀려고 하면 반드시 한쪽이 상합니다. 무엇이 원인이고 무엇이 결과인지 먼저 나누세요.")
+    for p_name, b, elem in sam_partners:
+        palace_links.append(
+            f"{p_name} {b}{_josa(b, '와')} 일지 {day_branch}가 같은 {elem} 삼합의 반쪽을 이룹니다. "
+            f"그 영역의 사람이 내 배우자 자리와 같은 방향으로 움직인다는 뜻입니다. "
+            "가족이 소개한 사람, 오래 다닌 직장에서 만난 사람처럼 이미 생활에 붙어 있던 인연이 관계로 이어지기 쉽습니다. "
+            "반대로 그 영역이 흔들리는 해에는 관계까지 같이 흔들리니, 일이 힘든 시기에 관계를 새로 시작하는 것은 피하는 편이 낫습니다.")
+    if day_links:
+        palace_links.append(
+            f"일지에 직접 걸린 작용은 {_join_kr(list(dict.fromkeys(day_links)))}입니다. "
+            "이 작용이 있는 사주는 관계의 문제가 '감정'이 아니라 '일정과 조건'에서 먼저 터집니다. "
+            "이사·이직·가족 일정처럼 생활의 틀이 바뀌는 순간에 말투가 거칠어지고, 그때 한 말이 오래 남습니다. "
+            "중요한 결정이 있는 주에는 대화를 결정 다음 날로 미루세요.")
+    palace_links_para = " ".join(palace_links)
+
+    # --- 심화: 배우자성의 오행과 성향의 간극 -----------------------------------
+    if star["total"] and star_elem:
+        star_god_names = [g for g in star["gods"]]
+        star_work = " / ".join(TEN_GOD_META.get(g, {}).get("work", "") for g in star_god_names if TEN_GOD_META.get(g))
+        if star_elem not in fav and y_pri:
+            star_gap = (
+                f"끌리는 사람과 편한 사람이 다르다는 점을 먼저 말해야겠습니다. 배우자성의 오행은 {star_elem}인데, 이 사주가 필요로 하는 기운은 "
+                f"{y_pri}입니다. {star_elem}의 결을 가진 사람에게서는 긴장과 설렘이 생기고, 실제로 오래 편한 사람은 {y_pri}의 결을 가진 쪽입니다. "
+                f"그래서 처음 만난 사람에게 끌려 관계를 시작하고, 몇 달 뒤 '이 사람이 아닌데'라는 감각이 오는 패턴이 반복되기 쉽습니다. "
+                "끌림을 무시하라는 뜻이 아니라, 끌림이 확인된 다음에 생활 리듬이 맞는지를 한 번 더 보라는 뜻입니다. "
+                "같이 하루를 보내 보고, 돈 쓰는 방식과 아침에 일어나는 시간을 확인하는 것이 설렘보다 정확합니다.")
+        else:
+            star_gap = (
+                f"배우자성의 오행은 {star_elem}{_josa(star_elem, '으로')}, 이 사주가 필요로 하는 기운에 닿아 있습니다. "
+                "끌리는 사람이 곧 편한 사람인 드문 구조라, 감정이 생기면 생활도 같이 맞아 들어갑니다. "
+                "문제는 그 편안함이 판단을 흐린다는 것 — 상대의 조건이나 생활 방식에서 걸리는 부분을 '나중에 맞추면 된다'고 넘기게 됩니다. "
+                "결혼 전에 반드시 확인해야 할 세 가지는 돈을 쓰는 기준, 양가와의 거리, 그리고 갈등이 났을 때 누가 먼저 말을 거는지입니다.")
+        star_work_line = f" 배우자성의 결은 {star_work} 쪽입니다. 이 사람은 관계에서 감정보다 자기 일의 리듬을 먼저 지키는 편이라, 그 리듬을 존중해 주는 쪽이 오래 갑니다." if star_work else ""
+        star_extra = star_gap + star_work_line
+    else:
+        star_extra = ""
+    # --- 심화: 인연이 들어오는 문 -------------------------------------------------
+    PASSAGE = GOD_PASSAGE
+    if star["total"] == 0:
+        passages = [PASSAGE.get(f.get("month_god"), "직장"), PASSAGE.get(f.get("hour_god"), "일상")]
+        passage_para = (
+            f"배우자성이 없을 때 사람이 들어오는 문은 따로 있습니다. 이 사주에서는 월지의 {f.get('month_god') or '기운'}와 "
+            f"시지의 {f.get('hour_god') or '기운'}{_josa(f.get('hour_god') or '기운', '이')} 그 문 역할을 합니다. 월지 쪽 문은 {passages[0]}, 시지 쪽 문은 {passages[1]}입니다. "
+            "그래서 이 사주는 소개팅 앱이나 낯선 자리보다, 이미 하고 있는 일과 취미의 연장선에서 인연이 생깁니다. "
+            "문제는 그 자리에서 '일하는 사람'으로만 보인다는 것 — 일을 잘 끝내는 모습만 보여 주고 자기 이야기를 꺼내지 않으면, "
+            "상대는 호감은 있어도 다가울 명분을 찾지 못합니다. 일이 끝난 뒤 한 잔, 수업이 끝난 뒤 한 시간처럼 문이 열리는 틈을 일부러 만들어 두세요.")
+    else:
+        where_txt = _join_kr(star.get("where") or star.get("hidden_where") or [])
+        where_means = " / ".join(STAR_WHERE_MEAN[p] for p in star_positions) if star_positions else ""
+        passage_para = (
+            f"인연이 들어오는 문은 배우자성이 놓인 자리입니다. 이 사주는 {where_txt or '지장간'} 쪽에서 문이 열립니다. "
+            + (f"{where_means}. " if where_means else "")
+            + "그 자리가 곧 만남의 통로라, 그 영역을 넓히는 일이 사람을 만나는 일과 같습니다. "
+            "반대로 그 영역을 닫아 두면 다른 자리에서 아무리 사람을 만나도 관계로 이어지지 않습니다.")
+
+    LOSS_SIGN = {
+        "묘": "마음이 생겨도 표현하기 전에 안으로 갈무리합니다",
+        "절": "호감이 생기면 금방 끊고 다시 시작하는 쪽을 택합니다",
+        "태": "시작 전에 오래 재 보고, 그 사이에 상대가 지쳐 떠납니다",
+        "병": "마음은 있는데 행동으로 옮기는 데 시간이 걸립니다",
+        "사": "마음이 식으면 정리부터 하고, 그 결단이 너무 빠릅니다",
+        "목욕": "마음을 정했다가 다시 재는 버릇이 있습니다",
+        "제왕": "상대가 다가와야 움직이고, 내가 먼저 손을 내미는 데 자존심이 걸립니다",
+        "관대": "보이는 모습을 먼저 갖추느라 속마음을 꺼낼 때를 놓칩니다",
+        "건록": "생활이 안정될 때까지 관계를 미루고, 안정되면 그때는 시간이 없습니다",
+        "쇠": "지난 관계의 기억과 비교하며 새 사람을 재단합니다",
+        "양": "상대를 키워 주는 쪽에 익숙해, 나를 채워 주는 사람을 낯설어합니다",
+    }
+    loss_tail = LOSS_SIGN.get(day_unseong, "호감을 확인하는 데 시간이 걸립니다")
+    if groups["인성"] >= 3:
+        loss_tail += ". 여기에 인성 세력이 두꺼워 '아직 준비가 안 됐다'는 판단이 시작을 미룹니다"
+    elif groups["식상"] >= 3:
+        loss_tail += ". 여기에 식상이 앞서 말이 먼저 나가 호감을 확인하기도 전에 분위기가 달라집니다"
+    loss_para = (
+        f"이 사주가 인연을 놓치는 방식은 정해져 있습니다. 일지 {day_branch}의 12운성이 {day_unseong}{_ira(day_unseong)} {loss_tail}. "
+        f"한번 놓치면 후회하는데, 다음에도 같은 자리에서 같은 방식으로 놓칩니다. "
+        "그래서 필요한 것은 용기가 아니라 절차입니다. 호감이 생긴 날 안에 한 번은 연락하고, "
+        "답이 늦어도 이틀 안에 두 번째 연락을 넣는 식으로 횟수를 정해 두면 이 습관이 끊깁니다.")
+
+    # --- 심화: 지금 대운에서 할 일 -----------------------------------------------
+    if cur_dw:
+        dw_now = (
+            f"지금 {cur_dw.get('pillar')} 대운({cur_dw.get('start_age')}~{cur_dw.get('start_age', 0) + 9}세)에서 할 일은 정해져 있습니다. "
+            f"[{_fmt_dw_window(cur_dw)}] 이 10년은 {cur_dw.get('favor') or '중립'} 구간입니다. "
+            + ("용신·희신이 받쳐 주는 구간이니 벌인 만큼 남습니다. 다만 결과가 늦게 보이는 시기라, 3년짜리 일을 시작하기에 가장 좋은 때입니다."
+               if cur_dw.get("favor") == "용신·희신 포함" else
+               "기신이 섞인 구간이라 새로 벌이기보다 정리하는 쪽이 남습니다. 이 10년에 손에 쥔 사람과 일을 가려내고, 남길 것을 골라 두세요."
+               if cur_dw.get("favor") == "기신 포함" else
+               "중립 구간이라 운이 밀어 주지도 막지도 않습니다. 그래서 선택이 그대로 결과가 됩니다. 이 10년에 정한 기준이 다음 구간을 통째로 바꿉니다.")
+            + f" 이 대운 안에서 {star['label']}이 직접 들어오는 해가 관계의 문턱이 된다는 것만 기억하면 충분합니다. "
+            "나머지 해는 사람을 알아 가는 데 쓰세요. 인연은 준비된 사람에게 카드처럼 건네지 않고, 이미 곁에 있던 사람의 얼굴이 새로 보이게 하는 방식으로 옵니다.")
+    else:
+        dw_now = ""
+
+    # --- 심화: 대운의 순서 ------------------------------------------------------
+    seq_rows = sorted(dws, key=lambda x: x.get("start_age", 0))
+    if seq_rows:
+        first, last = seq_rows[0], seq_rows[-1]
+        fav_rows = [r for r in seq_rows if r.get("favor") == "용신·희신 포함"]
+        gap_line = ""
+        if len(seq_rows) >= 2:
+            gap_line = (f"{first['pillar']} 대운이 끝나고 {seq_rows[1]['pillar']} 대운이 시작되는 사이의 공백을 주의하세요. "
+                        "대운이 바뀌는 해에는 관계의 판이 새로 깔리는데, 그해에 시작한 만남은 다음 대운의 성격을 그대로 물려받습니다. "
+                        "그래서 대운이 바뀌는 전후 1년은 '누구를 만나느냐'보다 '내가 어떤 상태이냐'를 먼저 정리하는 데 쓰는 편이 좋습니다.")
+        elif fav_rows:
+            gap_line = ("용신 대운 안에 있어 관계의 문이 비교적 열려 있는 구간입니다. 다만 이 구간을 지나면 같은 조건의 사람이라도 훨씬 수고롭게 느껴지니, "
+                        "지금 곁에 있는 사람과의 관계를 정리하는 결정을 미루지 마세요.")
+        seq_txt = _join_kr(["{}{}({}세~)".format(r["pillar"], "", r.get("start_age")) for r in seq_rows])
+        dw_seq_para = (
+            f"이 사주의 인연 대운을 나열해 보면 {seq_txt} 순서입니다. "
+            f"그중 관계의 문이 열리는 대운은 {_join_kr([r['pillar'] for r in seq_rows if r['m_score'] > 0]) or seq_rows[0]['pillar']}입니다. "
+            "대운은 그 자체로 결혼을 만들어 주지 않습니다. 대운이 깔리는 동안 내 생활의 틀이 바뀌고, 그 틀에 맞는 사람이 들어오는 구조입니다. "
+            "그래서 인연 대운에 해야 할 일은 사람을 찾는 것이 아니라, 내가 살고 싶은 생활을 먼저 만들어 두는 것입니다. "
+            + gap_line)
+    else:
+        dw_seq_para = ""
+
+    # --- 심화: 문이 열리는 해를 준비하는 순서 ----------------------------------
+    if years:
+        first_year = years[0]
+        prep = (
+            f"시기 이야기를 준비의 언어로 바꿔 보겠습니다. 가장 가까운 후보 {first_year['year']}년({first_year['pillar']})은 "
+            f"{first_year['stem_god']}·{first_year['branch_god']}의 해입니다. "
+            "이 해가 오기 전 12개월 동안 해 둘 일은 세 가지입니다. "
+            "첫째, 지금 관계가 있다면 서로의 생활 조건(돈, 직장, 사는 곳)을 한 번은 말로 확인해 두세요. "
+            "둘째, 관계가 없다면 소개·직장·취미 중 하나를 골라 사람을 만나는 자리를 정기적으로 만드세요. "
+            "셋째, 몸과 일정의 리듬을 정리하세요. 인연은 여유가 있는 사람에게 먼저 보입니다. "
+            "이 세 가지가 되어 있으면 후보 연도는 그냥 지나가는 해가 아니라 실제로 문이 열리는 해가 됩니다.")
+    else:
+        prep = ""
+
+    # --- 심화: 피해야 할 유형 --------------------------------------------------
+    avoid_people = []
+    if chung_partner:
+        avoid_people.append(f"{_join_kr(chung_partner)}의 결을 가진 사람")
+    if avoid:
+        avoid_people.append(f"{'·'.join(avoid)} 기운이 강한 사람")
+    caution_text = (f"거리가 필요한 유형도 분명합니다. {_join_kr(avoid_people)}은 처음의 끌림이 강한 대신 생활에서 부딪히는 간격이 좁습니다. "
+                    if avoid_people else
+                    "거리가 필요한 유형은 특정 글자로 정해지지 않습니다. 대신 이 사주에서는 '나를 긴장시키는 사람'이 늘 같은 방식으로 다가옵니다. ")
+    avoid_type_para = (caution_text +
+                       f"특히 {TEN_GOD_CAUTION.get(day_god, '서로의 속도를 맞추지 못하는 것')}{_josa(TEN_GOD_CAUTION.get(day_god, '것'), '이')} 반복되는 상대와는 오래 가기 어렵습니다. "
+                       "이런 관계는 싸움으로 끝나지 않고, 어느 순간 말수가 줄고 일정이 어긋나면서 조용히 멀어집니다. "
+                       "그 조용한 이별이 이 사주에 가장 큰 상처를 남깁니다. "
+                       "상대를 고르는 기준을 세 줄로 적어 보세요. '대화가 되는가', '생활 리듬이 맞는가', '갈등 뒤에 먼저 말을 거는 사람인가'. "
+                       "세 줄에 모두 표시가 되지 않으면 서두르지 마세요.")
+
+    # --- 심화: 이별이 오는 방식과 회복 -------------------------------------------
+    if bad_day or groups["식상"] >= 3.5 or star["total"] == 0:
+        break_para = (
+            "이 사주에서 관계가 끝나는 방식은 싸움이 아닙니다. "
+            + ("배우자궁에 흉작용이 있어 불만이 쌓이다 한 번에 터집니다. 터질 때 하는 말이 정확하고, 그 정확함이 상대에게는 오래 남습니다."
+               if bad_day else
+               "말이 앞서는 구조라 다툼 자체는 금방 끝나는데, 그때 오간 말이 남아 다음 다툼의 재료가 됩니다.")
+            + (" 배우자성이 없는 구조에서는 상대가 아니라 내 기준이 먼저 문을 닫습니다. "
+               if star["total"] == 0 else " ")
+            + "그래서 이별 뒤에 오는 감정은 후회보다 '역시'라는 확인입니다. 그 확인이 다음 관계에서도 같은 기준을 들게 합니다. "
+            "헤어진 관계가 있다면, 그 사람의 어떤 장면에서 마음이 닫혔는지를 한 줄로 적어 보세요. "
+            "그 한 줄이 다음 사람을 고르는 기준이 되고, 그 기준을 말로 꺼낼 수 있으면 같은 이별을 반복하지 않습니다.")
+    else:
+        break_para = ""
+
+    # --- 심화: 실행 전략 --------------------------------------------------------
+    exec_bits = []
+    if bad_day:
+        exec_bits.append("서운함이 생긴 날, 그날 안에 한 문장으로 말하기")
+    if groups["식상"] >= 3.5:
+        exec_bits.append("다툼이 길어지면 24시간 뒤에 다시 말하기")
+    if groups["인성"] >= 3.5:
+        exec_bits.append("머릿속 정리를 세 줄로 적어서 전달하기")
+    if star["total"] == 0:
+        exec_bits.append("한 달에 한 번, 조건 없이 만나는 자리 만들기")
+    if groups["비겁"] >= 3.5:
+        exec_bits.append("관계에서 '이기는 대화'를 일부러 포기하기")
+    while len(exec_bits) < 3:
+        for cand in ("주 1회, 상대의 하루를 묻는 시간 정하기",
+                     "돈과 일정의 기준을 관계 초반에 말로 합의하기",
+                     "결정이 필요한 대화는 결정 다음 날로 미루기"):
+            if cand not in exec_bits:
+                exec_bits.append(cand)
+            if len(exec_bits) >= 3:
+                break
+    exec_para = ("오늘부터 바꿀 수 있는 것은 세 가지입니다. "
+                 + " ".join(f"{i + 1}) {b}." for i, b in enumerate(exec_bits[:3]))
+                 + " 이 세 가지는 사주를 바꾸는 일이 아니라, 사주가 반복해서 만드는 장면을 한 번씩 끊는 일입니다. "
+                 "관계의 결과는 큰 결심이 아니라 그 장면에서 무엇을 했는지로 정해집니다.")
+
     chapters = [
         {"no": 1, "title": "배우자궁 — 함께 사는 사람의 자리",
          "subtitle": f"일지 {day_branch}({bm['read']}) · {day_god} · {day_unseong}",
@@ -1360,7 +1677,9 @@ def build_marriage(chart, name=None):
              f"'{bm['image']}'의 자리입니다. 그 위에 {day_god}{_josa(day_god, '이')} 앉았고 12운성은 {day_unseong}"
              f"({UNSEONG_READ.get(day_unseong, '')})입니다. {bm['palace']}",
              f"이 자리에서 {_subj_ga(nm)} 반복하는 태도가 있습니다. {palace_note} {unseong_line}",
+             palace_extra,
              rel_para,
+             palace_links_para,
              _unknown_note(chart),
          ],
          "bullets": [
@@ -1377,8 +1696,11 @@ def build_marriage(chart, name=None):
              if star["total"] else
              f"배우자를 상징하는 별은 {GENDER_LABEL.get(chart.get('gender'), '')} 사주에서 {star['label']}입니다. "
              f"{_poss(nm)} 원국에는 이 별이 겉으로도, 지장간에도 보이지 않습니다.",
-             star_para,
+            star_para,
              *star_qual,
+             star_extra,
+             passage_para,
+             loss_para,
          ]},
         {"no": 3, "title": "인연이 강해지는 대운",
          "subtitle": "10년 단위로 바뀌는 관계의 판",
@@ -1391,7 +1713,9 @@ def build_marriage(chart, name=None):
                    if chart.get("daewoon_struct", {}).get("months", 0) else "입니다. "))
              + (f"지금은 {cur_dw['pillar']} 대운({cur_dw.get('start_age')}~{cur_dw.get('start_age', 0) + 9}세) 안에 있습니다. " if cur_dw else "")
              + "결혼은 세운의 사건이지만, 그 사건을 감당할 판은 대운이 만듭니다.",
+             dw_seq_para,
              *dw_paras,
+             dw_now,
          ]},
         {"no": 4, "title": "결혼 시기 — 문이 열리는 해",
          "subtitle": "세운 간지 · 배우자성 · 일지 합충 · 용신을 함께 본 결과",
@@ -1400,6 +1724,7 @@ def build_marriage(chart, name=None):
              "아래 연도는 '이 해에 결혼한다'는 예언이 아니라, 관계를 다음 단계로 넘기기 좋은 흐름이 오는 순서입니다.",
              *year_paras,
              window + " 다만 시기는 사람과 조건이 절반입니다. 같은 해라도 만나는 사람이 없으면 흐름은 그냥 지나갑니다.",
+             prep,
              (f"후보 사이가 {years[1]['year'] - years[0]['year']}년 벌어졌습니다. 그 사이 해들은 결혼의 사건보다 "
               "생활을 정비하고 사람을 알아 가는 시기로 보면 됩니다.")
              if len(years) >= 2 and years[1]["year"] - years[0]["year"] > 3 else "",
@@ -1408,7 +1733,7 @@ def build_marriage(chart, name=None):
          ]},
         {"no": 5, "title": "어떤 사람이 어울리나",
          "subtitle": f"용신 {y_pri}·{y_sec} · 일간 {dm}({dm_elem}) 기준",
-         "paragraphs": why_spouse,
+         "paragraphs": why_spouse + [avoid_type_para],
          "bullets": [
              f"{ELEM_META.get(y_pri, {}).get('kw', '')}의 결 — {ELEM_META.get(y_pri, {}).get('place', '')}에서 편안함을 느끼는 사람.",
              f"생활의 속도 — {ELEM_META.get(y_pri, {}).get('season', '')}의 리듬처럼 급하지 않고 자기 주기가 있는 사람.",
@@ -1421,6 +1746,8 @@ def build_marriage(chart, name=None):
              *risk,
              (f"반대로 이 사주의 강점은 분명합니다. {GROWTH_NOTE.get(GOD_GROUP_OF.get(day_god, '비겁'), '')} "
               if GROWTH_NOTE.get(GOD_GROUP_OF.get(day_god, '비겁')) else ""),
+             exec_para,
+             break_para,
              "정리하면 세 가지입니다. 첫째, 감정이 식기 전에 말합니다. 둘째, 상대를 고치려 하지 않고 조건을 맞춥니다. "
              "셋째, 관계의 속도를 남과 비교하지 않습니다. 사주는 타고난 결을 보여 줄 뿐, 그 결을 어떻게 다룰지는 매일의 선택에 달려 있습니다.",
              f"{_poss(nm)} 사주는 {gyeok}의 틀 안에서 움직입니다. 이 틀이 요구하는 것은 화려한 사건이 아니라 "
@@ -1772,14 +2099,171 @@ def build_newyear(chart, name=None, year=2027):
         action.append("일이 평가받는 달에는 눈에 보이는 결과물 하나를 남기세요. 구두 보고보다 문서와 숫자가 오래 남습니다.")
     if top3 and top3[0][0] in ("연애", "결혼"):
         action.append("관계가 트이는 달에는 만남의 자리를 스스로 만드세요. 이 해의 인연은 기다린다고 오지 않습니다.")
-    action.append("지수가 낮은 달에는 큰 계약·이사·수술처럼 되돌리기 어려운 결정을 피하고, 정리와 점검에 쓰세요.")
+    action.append("지수가 낮은 달에는 큰 계약·이사·전세처럼 되돌리기 어려운 결정을 피하고, 정리와 점검에 쓰세요.")
     action.append(f"용신 {y_pri}의 결을 일상에 넣으세요. {ELEM_META.get(y_pri, {}).get('place', '')}에서 보내는 시간, "
                   f"{ELEM_META.get(y_pri, {}).get('act', '')} 같은 작은 습관이 이 해의 균형을 잡아 줍니다.")
+
+    # --- 심화: 대운과 세운이 겹치는 지점 ---------------------------------------
+    dw_overlap_para = ""
+    if dw:
+        dw_groups = {GOD_GROUP_OF.get(dw.get("stem_god"), ""), GOD_GROUP_OF.get(dw.get("branch_god"), "")}
+        sw_groups = {GOD_GROUP_OF.get(sw["stem_god"], ""), GOD_GROUP_OF.get(sw["branch_god"], "")}
+        same = sorted(g for g in (dw_groups & sw_groups) if g)
+        GROUP_EFFECT = {
+            "재성": "돈의 판이 넓어지고, 동시에 정산할 것도 두 배로 눌어납니다. 버는 일보다 마감하는 일에 시간을 먼저 배정하세요",
+            "관성": "책임과 평가가 겹칩니다. 맡을 일을 늘리면 그해에 이미 꼬인 일이 더 꼬입니다",
+            "식상": "말과 결과물이 밖으로 나가는 일이 겹칩니다. 시작한 일을 끝내는 힘이 생기지만, 말이 앞서는 순간 관계가 상합니다",
+            "인성": "배움과 보호가 겹칩니다. 공부·자격에는 좋지만, 준비만 하다 결정을 미루기 가장 쉬운 해입니다",
+            "비겁": "사람과 경쟁이 겹칩니다. 모임·동업·소개가 늘어나고, 돈이 오가는 자리에서 선을 그어야 합니다",
+        }
+        if same:
+            dw_overlap_para = (
+                f"{dw['pillar']} 대운과 {sw['pillar']} 세운이 {_join_kr(same)} 계열로 겹칩니다. "
+                f"같은 힘이 두 번 들어오는 해라, 이 영역은 평소보다 크게 움직입니다. {GROUP_EFFECT.get(same[0], '')}. "
+                "문제는 이 힘이 좋은 쪽으로만 오지 않는다는 것 — 잘 풀리는 달에는 일이 몰리고, 막히는 달에는 같은 이유로 막힙니다. "
+                "그래서 이 해에는 '많이 하는 것'보다 '몇 개만 확실히 끝내는 것'이 남습니다.")
+        else:
+            dw_overlap_para = (
+                f"{dw['pillar']} 대운과 {sw['pillar']} 세운의 십성이 서로 다른 계열입니다. "
+                "대운이 깔아 둔 판 위에 다른 색의 기운이 한 해만 얹히는 구조라, 평소 하던 방식이 갑자기 어색하게 느껴지는 해입니다. "
+                "일이 잘못되는 것이 아니라, 익숙한 방법이 통하지 않는 순간이 몇 번 생깁니다. 그때 '내가 원래 이렇다'고 밀어붙이면 "
+                "한 해를 통째로 잃고, 한 번만 방식을 바꿔 보면 다음 해에 그 방식이 자산이 됩니다.")
+
+    # --- 심화: 영역별 체감 ------------------------------------------------------
+    top_name = AREA_LABEL.get(top3[0][0], top3[0][0]) if top3 else ""
+    low_name = AREA_LABEL.get(low3[0][0], low3[0][0]) if low3 else ""
+    area_para = (
+        f"영역별로는 {_join_kr([AREA_LABEL.get(k, k) for k, v in top3])} 순서로 힘이 실립니다. "
+        f"그중 {top_name}{_josa(top_name, '은')} {AREA_SCENE.get(top3[0][0], '미뤄 둔 일')}에서 특히 드러나는 해입니다. "
+        "이 영역은 운이 좋아서 저절로 되는 것이 아니라, 미뤄 둔 것을 꺼낼 때 반응이 오는 쪽입니다. "
+        f"반대로 {_join_kr([AREA_LABEL.get(k, k) for k, v in low3])}는 힘이 덜 실립니다. "
+        f"특히 {low_name}{_josa(low_name, '은')} {AREA_SCENE.get(low3[0][0], '큰 결정')}에서 되돌리기 어려운 결정을 피하는 편이 낫습니다. "
+        "다만 지수가 낮다는 것은 '하면 안 된다'가 아니라 '서두르면 손해가 크다'는 뜻입니다.")
+
+    # --- 심화: 지난해와 달라지는 영역 -------------------------------------------
+    diff_rows = []
+    for k in luck:
+        delta = luck.get(k, 50) - luck_prev.get(k, 50)
+        if abs(delta) >= 4:
+            diff_rows.append((k, delta))
+    diff_rows.sort(key=lambda x: -abs(x[1]))
+    if diff_rows:
+        up = [(AREA_LABEL.get(k, k), d) for k, d in diff_rows if d > 0][:2]
+        down = [(AREA_LABEL.get(k, k), d) for k, d in diff_rows if d < 0][:2]
+        delta_para = "지난해와 비교하면 체감이 갈리는 영역이 분명합니다. "
+        if up:
+            delta_para += _join_kr([f"{n}{_josa(n, '은')} 지난해보다 {d}점 올랐습니다" for n, d in up]) + ". "
+        if down:
+            delta_para += _join_kr([f"{n}{_josa(n, '은')} {abs(d)}점 내렸습니다" for n, d in down]) + ". "
+        delta_para += ("올랐다고 해서 저절로 채워지는 것이 아니라, 지난해 미뤄 둔 것이 이 해에 반응을 얻는다는 뜻입니다. "
+                       "그래서 상승한 영역은 상반기에 먼저 꺼내세요. 반대로 내린 영역은 힘을 아끼라는 신호가 아니라 "
+                       "지난해 방식이 통하지 않는다는 신호라, 같은 방법을 반복하기 전에 한 번 물어보는 편이 낫습니다.")
+    else:
+        delta_para = ""
+
+    # --- 심화: 돈이 새는 경로 ----------------------------------------------------
+    leak = []
+    flags_now = _flags(f)
+    if "비겁쟁재" in flags_now:
+        leak.append("비겁과 재성이 맞물려 있어 사람과 돈이 함께 오갑니다. 지인 거래·동업·보증·더치페이에서 새고, 나눈 뒤에 후회하는 일이 반복됩니다. "
+                    "올해는 돈이 오가는 약속을 문서로 남기는 것만으로 새는 금액이 줄어듭니다")
+    if "재다신약" in flags_now:
+        leak.append("재성이 나보다 커서 벌이는 벌수록 관리가 따라가지 못합니다. 카드·구독·자동결제를 한 번에 정리하고, 수입의 일정 비율을 자동이체로 떼어 두세요")
+    if "무재" in flags_now:
+        leak.append("재성이 원국에 없어 돈은 새는 곳을 막는 데서 남습니다. 정기결제·멤버십·보험을 한 장에 적어 보는 것만으로 체감이 달라집니다")
+    if "식상생재" in flags_now:
+        leak.append("식상이 재성으로 이어지는 구조라, 만든 것을 마감하고 정산할 때 돈이 됩니다. 올해는 '만들었는데 안 받은 것'을 먼저 회수하세요")
+    if "인성극식" in flags_now:
+        leak.append("인성이 식상을 누르는 구조라, 준비만 하다 기회를 놓치는 방식으로 새어 나갑니다. 완성도를 80%로 낮춰서 먼저 내놓는 규칙이 필요합니다")
+    if not leak:
+        leak.append("원국 구조에 큰 새는 구멍은 없습니다. 대신 이 해의 십성 쪽으로 돈이 몰리니, 들어오는 경로와 나가는 경로를 같은 장부에 적어야 남는 것이 보입니다")
+    leak_para = (f"돈이 새는 경로는 성격이 아니라 구조에서 정해집니다. {leak[0]}. "
+                 + (f"{leak[1]}. " if len(leak) > 1 else "")
+                 + f"올해의 수입 통로는 {sw['stem_god']}·{sw['branch_god']}입니다. "
+                 "들어오는 돈과 나가는 돈을 다른 통장에 두면, 이 해에는 그 차이만큼이 남습니다.")
+
+    # --- 심화: 일의 장면 --------------------------------------------------------
+    work_scene = (
+        f"올해 일의 장면은 세운의 {sw['stem_god']}·{sw['branch_god']}이 정합니다. "
+        + {
+            "편인": "혼자 파고들어 정리하는 일이 빛나는 해입니다. 회의에서 말하기보다 문서로 정리해 남길 때 인정이 붙고, 대신 보고를 미루면 일한 것이 사라집니다",
+            "정인": "배우고 자격을 다지는 쪽으로 힘이 떨어집니다. 새 일을 벌이기보다 지금 가진 것을 문서화하면 다음 해에 그 문서가 발이 됩니다",
+            "비견": "동료와 어깨를 나란히 하는 일이 늘어납니다. 협업이 잘 풀리지만 성과의 몫을 두고 다툼이 생기기 쉬우니, 역할을 처음에 나눠 두세요",
+            "겁재": "경쟁이 붙는 해입니다. 누가 먼저 하느냐로 판이 갈리니, 속도보다 마감이 정확한 쪽이 이깁니다",
+            "식신": "내 손으로 만든 결과가 평가받는 해입니다. 기획서·콘텐츠·납품물처럼 끝이 보이는 일을 하나 끝내세요",
+            "상관": "말과 재능이 드러나는 해입니다. 대신 윗사람과의 말에서 부딪히기 쉬우니, 맞는 말도 순서를 바꿔 전하세요",
+            "편재": "판이 넓어지는 해입니다. 새 거래처·새 시장 같은 바깥 일이 들어오고, 관리할 것이 같이 늘어납니다",
+            "정재": "관리와 운영이 성과로 남는 해입니다. 정산·재고·일정처럼 손대기 미뤄 둔 것을 정리하면 그 숫자가 평가가 됩니다",
+            "편관": "책임이 무거워지는 해입니다. 맡으면 커지고, 미루면 더 커집니다. 받을 일과 거절할 일을 처음에 나누세요",
+            "정관": "자리와 평가가 붙는 해입니다. 직함이나 소속으로 인정받을 기회가 생기고, 그 기회는 문서와 결과물로만 잡힙니다",
+        }.get(sw["branch_god"], "맡은 일의 완성도가 평가로 이어지는 해입니다")
+        + f" 그리고 이 해의 재성은 {groups.get('재성', 0)}개, 식상은 {groups.get('식상', 0)}개라 "
+        + ("만들고 파는 통로는 있지만 관리하는 힘이 약합니다. 정산 담당을 정해 두는 것만으로 수입이 달라집니다"
+           if groups.get("재성", 0) <= 1 else
+           "벌고 지키는 구조가 함께 있습니다. 문제는 둘 다 내가 하려는 습관이라, 하나는 넘길 줄 알아야 합니다")
+        + ".")
+
+    # --- 심화: 만남의 통로와 갈등의 장면 -------------------------------------
+    if star_visible or star_hidden:
+        love_scene = (
+            "관계가 움직이는 해의 실제 장면은 화려하지 않습니다. 같은 자리에서 몇 번 마주친 사람과 대화가 길어지고, "
+            "그 대화가 한 번 더 이어지면서 관계의 성격이 바뀝니다. 이 해에는 먼저 말을 거는 쪽이 유리합니다")
+    else:
+        love_scene = (
+            f"올해 인연의 문은 배우자성이 아니라 {GOD_PASSAGE.get(f.get('month_god'), '직장')}과 {GOD_PASSAGE.get(f.get('hour_god'), '일상')} 쪽에 있습니다. "
+            "이미 하고 있는 일과 취미의 연장선에서 사람이 들어오고, 그 자리에서 자기 이야기를 꺼내는 사람만 관계로 이어집니다")
+    conflict_scene = ("갈등이 터지는 장면은 정해져 있습니다. "
+                      + ("말이 앞서는 기운이 들어오는 해라, 맞는 말을 세게 해서 상대의 자존심을 긁는 순간이 생깁니다. "
+                         if sw["branch_god"] in ("상관", "겁재") else
+                         "감정이 안으로 쌓이는 기운이 들어오는 해라, 말하지 않다가 어느 날 갑자기 선을 긋습니다. ")
+                      + "두 경우 모두 관계의 원인은 상대가 아니라 말의 타이밍입니다. 화가 난 날은 결론을 내지 말고, "
+                      "다음 날 한 문장으로 정리해서 전달하세요.")
+    love_extra = f"{love_scene}. {conflict_scene}"
+
+    # --- 심화: 가장 좋은 달·조심할 달의 실제 내용 -------------------------------
+    def _month_detail(row):
+        return (f"{row['month']}월({row['pillar']}, {row['god']})은 {row['label']} 구간입니다. {row['advice']}")
+    month_detail_para = (
+        "표를 그대로 읽으면 감이 잘 안 오므로, 세 달만 예로 들어 보겠습니다. "
+        + " ".join(_month_detail(r) for r in best_months[:2])
+        + " " + _month_detail(worst_months[0])
+        + " 이 세 달의 차이는 운의 좋고 나쁨이 아니라, 같은 일을 꺼냈을 때 돌아오는 반응의 속도입니다. "
+        "반응이 빠른 달에는 결정을, 느린 달에는 확인을 배치하세요.")
+
+    # --- 심화: 상반기·하반기 ---------------------------------------------------
+    h1 = [r for r in month_rows if r["month"] <= 6]
+    h2 = [r for r in month_rows if r["month"] >= 7]
+    h1_avg = round(sum(r["score"] for r in h1) / len(h1)) if h1 else 0
+    h2_avg = round(sum(r["score"] for r in h2) / len(h2)) if h2 else 0
+    if h1_avg - h2_avg >= 4:
+        half = (f"상반기 평균 {h1_avg}점, 하반기 {h2_avg}점으로 앞쪽이 더 뜨겁습니다. 벌일 일은 상반기에 꺼내고, "
+                "하반기는 마무리와 정산에 쓰세요. 상반기에 시작한 일을 하반기에 정리하지 못하면 그 일이 다음 해까지 끌려갑니다")
+    elif h2_avg - h1_avg >= 4:
+        half = (f"상반기 평균 {h1_avg}점, 하반기 {h2_avg}점으로 뒤쪽이 더 뜨겁습니다. 상반기는 준비와 정리에 쓰고, "
+                "하반기에 결정을 몰아넣으세요. 상반기에 성급하게 벌이면 하반기에 그 일을 처리하느라 정작 좋은 달을 놓칩니다")
+    else:
+        half = (f"상반기 평균 {h1_avg}점, 하반기 {h2_avg}점으로 온도 차가 크지 않습니다. 어느 쪽에 몰아도 되지만, "
+                "그래서 더 위험합니다. 미루면 한 해가 통째로 흘러가므로 달마다 할 일을 미리 정해 두세요")
+    half_para = half + f". 가장 좋은 달이 {best_months[0]['month']}월, 가장 조심할 달이 {worst_months[0]['month']}월이라는 것도 이 배치와 맞물립니다."
+
+    # --- 심화: 분기 실행 -------------------------------------------------------
+    quarters = []
+    for qi, (lo, hi) in enumerate(((1, 3), (4, 6), (7, 9), (10, 12)), start=1):
+        rows_q = [r for r in month_rows if lo <= r["month"] <= hi]
+        avg_q = round(sum(r["score"] for r in rows_q) / len(rows_q)) if rows_q else 0
+        quarters.append({"q": qi, "avg": avg_q, "lo": lo, "hi": hi})
+    q_best = max(quarters, key=lambda x: x["avg"])
+    q_low = min(quarters, key=lambda x: x["avg"])
+    q_lines = [f"{r['q']}분기({r['lo']}~{r['hi']}월) 평균 {r['avg']}점" for r in quarters]
+    quarter_para = (
+        f"분기로 나누면 {_join_kr(q_lines)}입니다. 가장 힘이 실리는 곳은 {q_best['q']}분기, 가장 아껴야 할 곳은 {q_low['q']}분기입니다. "
+        f"{q_best['q']}분기에는 미뤄 둔 제안·지원·계약을 몰아넣고, {q_low['q']}분기에는 새 일을 벌이지 말고 정리와 점검에 쓰세요. "
+        "연말에는 잘된 일과 안 된 일을 각각 세 줄로 적어 두세요. 같은 달에 같은 실수를 반복하지 않는 것이 이 해의 가장 큰 수확입니다.")
 
     chapters = [
         {"no": 1, "title": f"{year}년의 문 — {sw['pillar']}{_josa(sw['pillar'], '이')} 들어오는 방식",
          "subtitle": f"입춘 {ipchun.strftime('%Y-%m-%d %H:%M')}부터 · {sw['stem_god']} / {sw['branch_god']}",
-         "paragraphs": [stem_line, stem_para, branch_para, johu_para, hidden_para, _unknown_note(chart)]},
+         "paragraphs": [stem_line, stem_para, branch_para, johu_para, hidden_para, dw_overlap_para, _unknown_note(chart)]},
         {"no": 2, "title": "한 해 총평", "subtitle": f"종합 지수 {overall}점 · {mood}",
          "paragraphs": [
              f"{_poss(nm)} {year}년 종합 지수는 {overall}점입니다. 지난해({prev['pillar']}) {overall_prev}점보다 "
@@ -1795,6 +2279,8 @@ def build_newyear(chart, name=None, year=2027):
               + ("새로 나서는 기운이 강한 해라 시작하는 일이 잘 붙습니다."
                  if sw["unseong"] in ("장생", "관대", "임관", "제왕") else
                  "안으로 갈무리하는 기운이 섞여 있어, 벌이기보다 지키는 쪽이 남는 해입니다.")),
+             area_para,
+             delta_para,
          ],
          "bullets": [f"{AREA_LABEL.get(k, k)} {v}점" for k, v in top3] +
                     [f"{AREA_LABEL.get(k, k)} {v}점 — 상대적으로 주의" for k, v in low3]},
@@ -1809,6 +2295,8 @@ def build_newyear(chart, name=None, year=2027):
              career_line,
              f"월별로 보면 재물·직업 흐름이 가장 좋은 달은 {money_months}입니다. 그 달에 미뤄 둔 정산·협의·지원을 처리하세요. "
              "반대로 지수가 낮은 달에는 결제일과 마감일을 미리 적어 두면 새는 돈을 막을 수 있습니다.",
+             leak_para,
+             work_scene,
          ]},
         {"no": 4, "title": "연애와 관계", "subtitle": f"배우자성 {star['total']}개 · 세운 {sw['pillar']}",
          "paragraphs": [
@@ -1818,9 +2306,18 @@ def build_newyear(chart, name=None, year=2027):
               + " 결론을 서둘러 내리지 말고 한 번 더 확인하는 대화가 관계를 지킵니다."),
              ("이 해에 관계를 원한다면 새로운 사람을 기다리지 말고, 이미 인연이 닿은 사람과의 대화 횟수를 늘리는 편이 현실적입니다. "
               "한 달에 한 번, 일상을 공유하는 자리를 정해 두면 관계의 온도가 유지됩니다."),
+             love_extra,
+             (f"관계의 온도를 지키는 방법은 이 해의 십성에 달려 있습니다. {sw['branch_god']}의 기운이 들어오는 해에는 "
+              + ("말이 빨라지는 만큼 한 번 더 듣는 연습이 필요합니다. 상대가 말을 끝내기 전에 반박하지 않는 것만으로 다툼의 절반이 줄어듭니다."
+                 if sw["branch_god"] in ("상관", "겁재", "식신") else
+                 "감정이 안으로 쌓이는 만큼 한 달에 한 번은 먼저 꺼내는 연습이 필요합니다. 서운함을 세 문장으로 정리해 두었다가 때를 골라 전하세요.")
+              + f" 그리고 이 해는 {star['label']}이 {'세운에 직접 서는' if star_visible else ('지장간으로 스며드는' if star_hidden else '세운에 서지 않는')} 해입니다. "
+              + ("관계의 사건이 생긴다면 대개 상반기에 시작되고, 하반기에 성격이 정해집니다."
+                 if (star_visible or star_hidden) else
+                 "관계의 큰 사건을 기대하기보다 지금 있는 사람과의 거리를 정리하는 해로 보는 편이 맞습니다.")),
          ]},
         {"no": 5, "title": "열두 달의 흐름", "subtitle": "절입일 기준 월건과 지수",
-         "paragraphs": monthly_paragraphs,
+         "paragraphs": monthly_paragraphs + [half_para, month_detail_para],
          "table": {
              "caption": f"{year}년 월별 흐름 (절입일 기준)",
              "head": ["월", "절입", "월건", "지수", "흐름"],
@@ -1835,6 +2332,7 @@ def build_newyear(chart, name=None, year=2027):
              f"상대적으로 힘을 아껴야 하는 달은 {bad_names}입니다. 이 달에 큰 결정을 내려야 한다면 하루만 미루세요. "
              "지수가 낮은 달의 문제는 판단이 흐려지는 것이 아니라 감정이 조급해지는 데 있습니다.",
              *action,
+             quarter_para,
              f"마지막으로, {year}년은 {gyeok}의 틀을 다시 확인하는 해입니다. 잘된 일은 기록하고 안 된 일은 원인을 한 줄로 남기세요. "
              "그 기록이 다음 해의 판단을 훨씬 정확하게 만듭니다.",
          ]},
@@ -1899,7 +2397,7 @@ def _natal_rel_para(f):
         if len(positions) >= 2:
             a = f"{POS_AREA_SHORT[positions[0]]}({POS_JI[positions[0]]})"
             b = f"{POS_AREA_SHORT[positions[1]]}({POS_JI[positions[1]]})"
-            bits.append(f"{r['pair']}의 {kind} — {a}와 {b}가 {verb}")
+            bits.append(f"{r['pair']}의 {kind} — {a}와 {b} 사이가 {verb}")
         else:
             bits.append(f"{r['pair']}의 {kind} — {verb}")
     types = list(dict.fromkeys([r.get("type") for r in rels]))
@@ -1999,11 +2497,20 @@ def build_nature(chart, name=None):
     day_para = (f"일지 {day_branch}({BRANCH_META.get(day_branch, {}).get('read', day_branch)})에는 {day_god}{_josa(day_god, '이')} 앉아 있고, "
                 f"12운성은 {day_unseong}({UNSEONG_READ.get(day_unseong, '')})입니다. 이 자리는 몸의 리듬이자 사람을 대하는 방식입니다. "
                 f"{UNSEONG_SHARP.get(day_unseong, '')}")
+    body_elem = lack if pct.get(lack, 0) < 10 else dom
+    stress_para = (
+        f"{_subj(nm)} 스트레스를 받으면 말보다 몸이 먼저 반응하는 쪽입니다. 이 사주에서 가장 얇은 {lack}({pct.get(lack, 0)}%)은 "
+        f"{ELEM_META.get(lack, {}).get('body', '')} 쪽으로 드러나고, 가장 두꺼운 {dom}({pct.get(dom, 0)}%)는 "
+        f"{ELEM_META.get(dom, {}).get('body', '')} 쪽으로 부담이 몰립니다. "
+        "그래서 힘든 시기에 잠이 먼저 흔들리거나 소화가 먼저 멈추면, 그것은 몸이 아니라 일정의 문제입니다. "
+        f"이럴 때 {ELEM_META.get(body_elem, {}).get('act', '쉬기')}을 일정에 먼저 넣으세요. "
+        f"반대로 컨디션이 좋은 날은 {ELEM_META.get(y_pri, {}).get('place', '')} 같은 자리에 있으면 집중이 오래 갑니다. "
+        "기질을 고치려 하기보다 몸이 편한 조건을 먼저 찾는 편이 이 사주에는 빠릅니다.")
 
     chapters = [
         {"no": 1, "title": "일간 — 나라는 사람의 뿌리",
          "subtitle": f"{dm} · {meta['read']} · {season.get('season', '')} · {season.get('johu', '')}",
-         "paragraphs": [p1, season_para, _contradiction_para(f), day_para, _unknown_note(chart)]},
+         "paragraphs": [p1, season_para, _contradiction_para(f), day_para, stress_para, _unknown_note(chart)]},
     ]
 
     # --- 2장: 오행 ---------------------------------------------------------
@@ -2048,6 +2555,13 @@ def build_nature(chart, name=None):
                  f"희신 {y_sec}{_josa(y_sec, '을')} 곁들이면 균형이 더 오래 갑니다. 문제는 부족한 것이 아니라, 필요한 것을 채울 시간을 내지 않는 일입니다."))
     if avoid:
         e4 += f" 반대로 {_join_kr(avoid)}의 기운이 과해지면 같은 장점이 고집과 피로로 바뀝니다."
+    fill_para = (
+        f"보충은 거창할 필요가 없습니다. 이 사주에 필요한 {y_pri}의 결은 {ELEM_META.get(y_pri, {}).get('act', '작은 습관')} 쪽입니다. "
+        f"{ELEM_META.get(y_pri, {}).get('place', '')}에서 보내는 시간, {ELEM_META.get(y_pri, {}).get('color', '')} 계열의 물건, "
+        f"{ELEM_META.get(y_pri, {}).get('taste', '')}이 도는 식사처럼 하루 안에 넣을 수 있는 것부터 시작하세요. "
+        f"반대로 넘치는 {dom}의 기운은 {ELEM_EXCESS.get(dom, '같은 방식이 반복되면 피로가 됩니다')} "
+        "그래서 이 사주에서 가장 효과가 큰 변화는 새로운 것을 더하는 일이 아니라, 이미 넘치는 방식을 하루에 한 번 덜 쓰는 일입니다. "
+        "일주일만 기록해 보면 어느 시간대에 그 방식이 튀어나오는지 보입니다.")
     elem_lines = []
     for e in sorted(engine.ELEMS, key=lambda x: -pct.get(x, 0)):
         p = pct.get(e, 0)
@@ -2057,7 +2571,7 @@ def build_nature(chart, name=None):
     chapters.append(
         {"no": 2, "title": "오행의 지도 — 어디가 두껍고 어디가 비었나",
          "subtitle": f"{dom} {pct.get(dom, 0)}% · {lack} {pct.get(lack, 0)}%",
-         "paragraphs": [e1, e2, e3, e4],
+         "paragraphs": [e1, e2, e3, e4, fill_para],
          "bullets": elem_lines})
 
     # --- 3장: 십성 ---------------------------------------------------------
@@ -2092,10 +2606,19 @@ def build_nature(chart, name=None):
               f"그만큼 '전문'이라는 이름을 얻는 데 시간이 걸립니다. 가장 두꺼운 {top_grp}을 기준으로 삼으면 흔들림이 줄어듭니다.")
     group_lines = [f"{g}({GROUP_META[g]['kw']}) {n:.1f} — {GROUP_META[g]['work']}"
                    for g, n in ordered if n > 0]
+    talent_para = (
+        f"이 구조가 돈이 되는 통로는 {top_grp}입니다. {GROUP_META[top_grp]['work']}이 실제 수입과 연결되는 지점을 찾아야 합니다. "
+        + (f"여기에 {second_grp}이 받쳐 주면 {GROUP_META[second_grp]['work']} 쪽 일이 함께 붙습니다. " if second_grp and ordered[1][1] > 0 else "")
+        + ("식상과 재성이 이어져 있어 만들고 말한 것이 돈으로 바뀌는 구조입니다. 결과물이 보이는 일, 곧 콘텐츠·기획·판매처럼 끝이 눈에 보이는 쪽이 맞습니다."
+           if ("식상생재" in flags) else
+           "재성이 약한 구조라 재능이 바로 돈이 되지 않습니다. 내가 만든 것을 누군가 대신 팔아 주는 구조를 만들어야 수입이 남습니다."
+           if (groups.get("재성", 0) == 0) else
+           "재성과 관성이 함께 있어 일의 자리가 곧 수입이 되는 구조입니다. 직함이 붙는 자리에서 협상력이 생깁니다.")
+        + " 다만 재능은 있는데 그 재능을 상품으로 포장하는 일을 미루면, 이 사주는 늘 '일은 잘하는데 남는 것이 적은' 상태에 머뭅니다.")
     chapters.append(
         {"no": 3, "title": "강한 십성과 비어 있는 기운",
          "subtitle": f"{top_grp} {top_n:.1f} 중심 · 비어 있는 기운 {_join_kr(zero_groups) or '없음'}",
-         "paragraphs": [s1, s2, s3, s4],
+         "paragraphs": [s1, s2, s3, s4, talent_para],
          "bullets": group_lines})
 
     # --- 4장: 세기와 그릇 ---------------------------------------------------
@@ -2144,10 +2667,23 @@ def build_nature(chart, name=None):
               if f["deukse"] else
               "주변에 같은 편이 적어, 힘을 나눌 사람을 스스로 만들어야 합니다. 혼자 해내는 능력은 좋지만 그 대가를 몸으로 치릅니다.")
     ev.append(f"이 세 가지가 {strength} 판정의 근거입니다. 컨디션이 나쁜 날에는 판정이 한 칸 흔들릴 만큼 여유가 얇다는 것도 함께 기억하세요.")
+    future_dws = _future_daewoons(chart)[:3]
+    if future_dws:
+        shift_bits = []
+        for r in future_dws:
+            favor = r.get("favor") or "중립"
+            shift_bits.append(f"{r.get('pillar')} 대운({r.get('start_age')}세~, {_fmt_dw_window(r)})은 {favor}")
+        dw_shift_para = (
+            "이 그릇이 같게 유지되는 것은 아닙니다. 앞으로의 대운을 보면 " + ", ".join(shift_bits) + "입니다. "
+            "용신이 받쳐 주는 구간에는 지금의 강점이 그대로 결과로 남고, 기신이 겹치는 구간에는 같은 장점이 고집으로 읽힙니다. "
+            "그래서 대운이 바뀌는 해에는 성격을 고치려 하지 말고 환경을 바꾸는 편이 빠릅니다. "
+            "이사·직장·사람을 한 번 정리하는 결정을 그 전후 1년 안에 끝내 두면, 다음 구간을 훨씬 편하게 시작합니다.")
+    else:
+        dw_shift_para = ""
     chapters.append(
         {"no": 4, "title": "기운의 세기와 그릇 — 신강·신약, 그리고 격국",
          "subtitle": f"{strength} · {gyeok}",
-         "paragraphs": [strength_text, " ".join(ev), _natal_rel_para(f), g2, g3]})
+         "paragraphs": [strength_text, " ".join(ev), _natal_rel_para(f), g2, g3, dw_shift_para]})
 
     # --- 5장: 일과 관계 -----------------------------------------------------
     work = []
@@ -2191,10 +2727,19 @@ def build_nature(chart, name=None):
     caution = TEN_GOD_CAUTION.get(day_god, "서로의 속도를 맞추지 못하는 것")
     decision = (f"결정 앞에서는 혼자 오래 고민하는 편입니다. 특히 {caution}이 반복되면 다른 장점이 가려집니다. "
                 "중요한 선택 앞에서는 기준을 세 줄로 적어 보세요. 적고 나면 답은 대개 이미 정해져 있습니다.")
+    recognized_para = (
+        "일에서 인정받는 방식도 이 구조에서 나옵니다. "
+        + ("관성이 {n}개라 ".format(n=groups.get("관성", 0))
+           + ("책임의 범위가 분명한 자리에서 평가가 붙습니다. 상사에게 '이 일은 내가 끝냈다'를 숫자와 문서로 남기면 다음 평가가 달라집니다."
+              if groups.get("관성", 0) else "직함으로 인정받기 어려운 사주입니다. 대신 실무 평판이 쌓이면 그 평판이 먼저 사람을 데려옵니다."))
+        + (f" 식상이 {groups.get('식상', 0)}개라 결과물이 보이는 일에서 속도가 붙습니다." if groups.get("식상", 0) >= 2 else "")
+        + (f" 재성이 {groups.get('재성', 0)}개라 성과가 숫자로 남지 않으면 빨리 지칩니다." if groups.get("재성", 0) >= 2 else "")
+        + " 반대로 이 사주가 일에서 자주 놓치는 것은 '보여 주기'입니다. 일을 다 끝내고 나서 알리면, 그 사이에 다른 사람이 먼저 인정받습니다. "
+        "중간 보고를 습관으로 만들면 같은 실력이 두 배로 평가받습니다.")
     chapters.append(
         {"no": 5, "title": "일과 관계의 스타일",
          "subtitle": "같은 기질이 일과 사랑에서 다르게 나타나는 방식",
-         "paragraphs": [" ".join(work[:2]), " ".join(work[2:]) if len(work) > 2 else "", money, love, decision]})
+         "paragraphs": [" ".join(work[:2]), " ".join(work[2:]) if len(work) > 2 else "", money, love, decision, recognized_para]})
 
     # --- 6장: 환경 ----------------------------------------------------------
     env_lines = [
@@ -2222,12 +2767,19 @@ def build_nature(chart, name=None):
     if f["gongmang"].get("hits"):
         sinsal_para += (f" 공망은 {', '.join(f['gongmang']['hits'])}에 걸려 있습니다. 그 자리의 일은 애써도 허무하게 돌아오니, "
                         "성과를 기대하기보다 정리하고 놓는 쪽에 쓰는 편이 낫습니다.")
+    week3_para = (
+        f"이번 주에 바꿀 수 있는 것은 세 가지입니다. 첫째, {env['place']}에서 저녁 두 번을 보내세요. "
+        f"둘째, {env['color']} 계열의 물건 하나를 책상이나 가방에 두세요. 셋째, {ELEM_META.get(y_pri, {}).get('act', '짧은 산책')}")
+    week3_para += (
+        "을 주 2회 일정에 적어 넣으세요. 셋 다 돈이 들지 않고, 이번 주 안에 시작할 수 있는 일입니다. "
+        "환경을 바꾸는 일은 기분 전환이 아니라 판단의 기준을 바꾸는 일이라, 같은 상황에서 다른 선택을 하게 만듭니다.")
     chapters.append(
         {"no": 6, "title": "나를 살리는 환경",
          "subtitle": f"용신 {y_pri} · 희신 {y_sec}",
          "paragraphs": [
              *env_lines,
              sinsal_para,
+             week3_para,
              f"정리하면 {_poss(nm)} 사주는 가장 두꺼운 {dom}({f['eg'][dom]})의 힘으로 밀고 {y_pri}의 결로 균형을 잡는 구조입니다. "
              "타고난 결을 바꾸려 하기보다, 결에 맞는 자리와 사람을 고르는 쪽이 훨씬 편하고 오래갑니다."
              + (" 다만 그 가장 두꺼운 힘이 기신이라, 있는 힘을 더 쓰는 쪽보다 방향을 트는 쪽이 이 사주에 맞습니다."
@@ -2318,10 +2870,15 @@ def public_chart(chart):
 # 9. 선택 AI 모드 (Gemini) — 실패하면 기본 모드로 폴백
 # ---------------------------------------------------------------------------
 #
-# 2026-12 확인: Google은 신규 사용자에게 gemini-2.0-flash / gemini-2.5-flash를 더 이상
-# 열어 주지 않는다(404 "no longer available to new users"). 그래서 기본값은 실제로 동작하는
-# Flash 모델로 두고, GEMINI_MODEL 환경변수로 덮어쓸 수 있게 했다. 어느 모델이든 404·429·503으로
-# 실패하면 아래 체인을 순서대로 시도한다.
+# 2026-12 실측: gemini-2.0-flash / 2.5-flash / 2.5-flash-lite는 신규 사용자에게 404
+# ("no longer available to new users")이고, gemini-3.6-flash·3.5-flash는 무료 한도(429)가
+# 자주 차며, gemini-3.5-flash-lite만 안정적으로 응답한다. 그래서 체인에서 404 확정 모델은
+# 아예 빼고, 살아 있는 Flash 계열만 순서대로 시도한다.
+#
+# 22초 지연의 원인은 (1) 매 호출마다 thinkingConfig를 붙였다가 400을 받고 다시 보내는 이중 요청,
+# (2) 이미 죽은(404)·한도가 찬(429) 모델을 매 요청마다 다시 확인하며 전체 예산(22초)을 끝까지
+# 쓰는 체인 설계였다. 이제 모델별로 쿨다운을 기억해 한 번 확인된 모델은 즉시 건너뛰고,
+# 전부 쓸 수 없으면 기다리지 않고 곧바로 규칙 모드로 내려간다.
 def _env_num(name, default, cast=float):
     try:
         return cast(os.environ.get(name) or default)
@@ -2330,34 +2887,79 @@ def _env_num(name, default, cast=float):
 
 
 GEMINI_MODEL = os.environ.get("GEMINI_MODEL", "gemini-3.6-flash")
-GEMINI_MODEL_FALLBACKS = ("gemini-3.6-flash", "gemini-3.5-flash", "gemini-3.5-flash-lite",
-                          "gemini-2.5-flash", "gemini-2.0-flash")
+GEMINI_MODEL_FALLBACKS = ("gemini-3.6-flash", "gemini-3.5-flash", "gemini-3.5-flash-lite")
+# 신규 사용자에게 404가 확정된 모델 — GEMINI_MODEL로 직접 지정하지 않는 한 체인에 넣지 않는다.
+GEMINI_RETIRED_MODELS = ("gemini-2.0-flash", "gemini-2.0-flash-lite", "gemini-2.5-flash",
+                         "gemini-2.5-flash-lite")
 GEMINI_URL = "https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
-GEMINI_TEMPERATURE = 0.65
-GEMINI_MAX_OUTPUT_TOKENS = 8192
-# Vercel 서버리스 maxDuration 30초 안에서 안전하게 끝나도록 전체 예산을 22초로 잡는다.
-GEMINI_TIMEOUT = _env_num("GEMINI_TIMEOUT", 22)
-# 모델 한 번 시도에 쓸 수 있는 최대 시간. 한 모델이 늘어지면 다음 모델로 넘어갈 여지를 남긴다.
-GEMINI_ATTEMPT_TIMEOUT = 14.0
+GEMINI_TEMPERATURE = 0.62
+# 한국어 장문은 글자당 토큰이 많다(2,900자 ≈ 8,192토큰). 2챕터를 잘리지 않게 받으려면 32K가 필요하다.
+GEMINI_MAX_OUTPUT_TOKENS = _env_num("GEMINI_MAX_OUTPUT_TOKENS", 32768, int)
+# Vercel 서버리스 maxDuration 30초 안에서 끝나는 전체 예산. 규칙 모드 결과는 이미 만들어져 있으므로
+# AI가 늦어지면 그만큼 손해다. 16초를 넘기면 다음 요청은 쿨다운된 모델을 건너뛰고 바로 답한다.
+GEMINI_TIMEOUT = _env_num("GEMINI_TIMEOUT", 16)
+# 모델 한 번 시도에 쓸 수 있는 최대 시간(챕터 2개 생성에 8~12초 걸린다).
+GEMINI_ATTEMPT_TIMEOUT = _env_num("GEMINI_ATTEMPT_TIMEOUT", 13.0)
+# 연결 자체가 막히거나 응답이 시작되지 않은 뒤에는 남은 모델을 짧게만 확인한다.
+GEMINI_PROBE_TIMEOUT = _env_num("GEMINI_PROBE_TIMEOUT", 4.5)
+# 429(무료 한도 소진)·404(모델 종료)를 확인한 모델은 이 시간 동안 다시 호출하지 않는다.
+GEMINI_COOLDOWN = _env_num("GEMINI_COOLDOWN", 300)
+GEMINI_GONE_COOLDOWN = _env_num("GEMINI_GONE_COOLDOWN", 1800)
+GEMINI_TIMEOUT_COOLDOWN = _env_num("GEMINI_TIMEOUT_COOLDOWN", 60)
 
-# 챕터 하나가 갖춰야 할 최소 분량/문단 수 (6챕터 × 1,800~2,200자 ≈ 8,000~12,000자)
-AI_MIN_PARAGRAPHS = 3
-AI_MIN_CHAPTER_CHARS = 700
-AI_TARGET_CHAPTER_CHARS = "1,800~2,200자(공백 제외 기준 1,600자 이상)"
+# 챕터 하나가 갖춰야 할 최소 분량/문단 수 (6챕터 × 1,900~2,300자 ≈ 12,000~14,000자)
+AI_MIN_PARAGRAPHS = 4
+AI_MIN_CHAPTER_CHARS = 1200
+AI_TARGET_CHAPTER_CHARS = "1,900~2,300자(공백 제외 기준 1,700자 이상)"
+AI_MIN_PARA_CHARS = 300
 # 무료 등급 RPD(모델당 20회/일) 때문에 한 리포트의 호출 수를 3번 이하로 묶는다.
 AI_CHAPTERS_PER_CALL = _env_num("GEMINI_CHAPTERS_PER_CALL", 2, int)
+
+# 프로세스(=서버리스 인스턴스) 안에서만 유효한 모델 상태. {"model": {"until": monotonic, "reason": str}}
+_MODEL_STATE = {}
+_MODEL_LOCK = threading.Lock()
 
 
 def gemini_available():
     return bool(os.environ.get("GEMINI_API_KEY"))
 
 
+def _reset_gemini_state():
+    """테스트·진단용: 쿨다운 기억을 지운다."""
+    with _MODEL_LOCK:
+        _MODEL_STATE.clear()
+
+
+def _model_cooldown(model):
+    """(남은 초, 이유) — 쿨다운이 없으면 (0, '')."""
+    with _MODEL_LOCK:
+        row = _MODEL_STATE.get(model)
+        if not row:
+            return 0.0, ""
+        left = row.get("until", 0.0) - time.monotonic()
+        if left <= 0:
+            _MODEL_STATE.pop(model, None)
+            return 0.0, ""
+        return left, row.get("reason", "")
+
+
+def _block_model(model, seconds, reason):
+    if seconds <= 0:
+        return
+    with _MODEL_LOCK:
+        _MODEL_STATE[model] = {"until": time.monotonic() + float(seconds), "reason": reason or ""}
+
+
 def _gemini_models():
     out = []
-    for m in (os.environ.get("GEMINI_MODEL") or GEMINI_MODEL,) + tuple(GEMINI_MODEL_FALLBACKS):
+    forced = (os.environ.get("GEMINI_MODEL") or "").strip()
+    for m in ((forced or GEMINI_MODEL),) + tuple(GEMINI_MODEL_FALLBACKS):
         m = (m or "").strip()
-        if m and m not in out:
-            out.append(m)
+        if not m or m in out:
+            continue
+        if m in GEMINI_RETIRED_MODELS and m != forced:
+            continue
+        out.append(m)
     return out
 
 
@@ -2457,137 +3059,259 @@ def _gemini_chart_data(chart, base, facts=None):
 
 _GEMINI_RULES = (
     "당신은 20년 넘게 한국 사주를 상담해 온 명리 상담가입니다. 인터넷에 흔한 운세 문장이 아니라, "
-    "계산된 만세력의 구조를 정확히 읽어 내는 '운명서재' 수준의 장문 심층 풀이를 씁니다.\n"
-    "문체는 '~입니다/~합니다'체로, 의뢰인에게 직접 말하듯 씁니다.\n"
+    "유료 심층 리포트(운명서재)를 돈 주고 받은 사람이 '내 얘기다' 하고 읽어 내려가는 글을 씁니다.\n"
+    "문체는 '~입니다/~합니다'체로, 의뢰인 한 사람에게 직접 말하듯 씁니다.\n"
     "\n"
-    "[문단 구성 — 이 순서를 지키세요]\n"
-    "분량 목표: 챕터마다 문단 5~7개, 문단당 350~500자. 짧은 요약문으로 끝내지 말고 문단마다 하나의 주장을 끝까지 전개하세요. "
-    "챕터 합계가 1,600자(공백 제외)에 못 미치면 분량 미달로 실패입니다.\n"
-    "1) 진단: 이 챕터의 결론을 첫 문장에서 단정합니다. 근거가 되는 기둥·십성·오행·합충을 같은 문단 안에서 반드시 명시합니다.\n"
-    "2) 작동 방식: 그 구조가 일상에서 어떻게 굴러가는지 구체적 장면으로 보여 줍니다. 직장 정치, 돈이 새는 경로, "
-    "관계의 반복 패턴, 결정을 미루는 방식, 시간 감각 같은 실제 장면이어야 합니다.\n"
-    "3) 모순과 대가: 원국 안의 어긋남(예: 한랭한 월지와 숨은 불, 비어 있는 오행, 상극하는 십성, 합과 충의 동시 발생, "
-    "신강한데 관성이 없는 구조)이 만드는 내적 갈등과 그 대가를 짚습니다. 여기서만 나오는 통찰이어야 합니다.\n"
-    "4) 시기: 대운·세운·월운 중 제공된 값만 써서 흐름을 짚습니다. 없는 연도는 말하지 않습니다.\n"
-    "5) 실행: 오늘 바로 할 수 있는 구체 행동 2~3가지. '균형을 찾으세요' 같은 추상어는 금지입니다.\n"
+    "[가장 중요한 원칙]\n"
+    "- 추상어로 끝내지 마세요. '균형이 중요합니다', '에너지를 잘 쓰세요' 같은 문장은 실패입니다. "
+    "모든 주장은 장면으로 착지해야 합니다 — 요일과 시간, 장소, 대화의 한 줄, 돈이 나가는 경로, 몸의 반응, "
+    "결정을 미루는 그 순간의 행동.\n"
+    "- 바넘 효과 금지: '겉으로는 밝지만 속으로는 외롭다'처럼 누구에게나 맞는 이중 수용 문장, "
+    "'긍정적인 마음가짐이 중요합니다' 같은 덕담, '~한 편입니다'로 끝나는 무난한 총평을 쓰지 마세요.\n"
+    "- 모든 문단은 제공된 계산값의 특정 항목(어느 기둥의 어느 글자, 어느 십성, 어느 오행 비율, "
+    "어느 합충, 어느 대운·세운 간지)을 최소 한 번 인용합니다. 근거를 댈 수 없는 문장은 쓰지 마세요.\n"
+    "- 계산 데이터에 없는 간지·연도·퍼센트·신살·격국을 만들면 실패입니다. 특히 대운·세운 연도는 제공된 값만 씁니다.\n"
     "\n"
-    "[근거 규칙]\n"
-    "- 모든 주장은 제공된 계산값의 특정 항목(어느 기둥, 어느 십성, 어느 오행, 어느 합충)과 연결되어야 합니다. "
-    "근거를 댈 수 없는 문장은 쓰지 마세요.\n"
-    "- 간지·연도·퍼센트·신살·격국은 제공된 값만 사용합니다. 계산에 없는 간지나 숫자를 만들어 내면 실패입니다.\n"
-    "- 바넘 효과 금지: 누구에게나 맞는 문장, '겉으로는 밝지만 속으로는 외롭다'식 이중 수용 문장, "
-    "'긍정적인 마음가짐이 중요합니다' 같은 위로성 일반론을 쓰지 마세요.\n"
-    "- 냉철하고 직설적으로 씁니다. 위로보다 정확히 찌르는 쪽을 택합니다. 단, 모욕하거나 겁주지 않습니다.\n"
-    "- 미래는 단정하지 말고 '~하는 흐름입니다', '~할 가능성이 큽니다'로 씁니다. 결혼·임신 시기, 질병, "
-    "투자 수익의 확정 예언과 의료·법률·투자 조언은 금지입니다.\n"
-    "- 초안의 사실관계와 근거는 유지하되 문장은 완전히 새로 씁니다. 초안 표현을 그대로 옮기지 마세요.\n"
-    "- 다른 챕터와 같은 말을 반복하지 마세요. 이 챕터만의 각도를 끝까지 밀어붙이세요.\n"
+    "[문단 구성 — 챕터마다 이 순서를 지키세요]\n"
+    "분량: 챕터마다 문단 5개에서 6개, 문단당 360~430자(5~7문장). 챕터 합계가 1,700자(공백 제외)에 못 미치면 분량 미달로 실패입니다. "
+    "문단을 짧게 끝내면 읽는 사람이 유료 리포트를 산 느낌을 못 받으므로, 한 문단에 주장·장면·대가를 끝까지 풀어 씁니다.\n"
+    "1) 진단 — 이 챕터의 결론을 첫 문장에서 단정합니다(60~90자). 근거가 되는 글자를 같은 문단에서 밝힙니다.\n"
+    "2) 작동 방식 — 그 구조가 일상에서 굴러가는 구체적 장면. 직장에서 누구에게 어떻게 말하는지, 돈이 어디서 새는지, "
+    "관계에서 같은 요구를 몇 번째 반복하는지, 결정을 미룰 때 실제로 하는 행동.\n"
+    "3) 모순과 대가 — 원국 안의 어긋남(한랭한 월지와 숨은 불, 비어 있는 오행, 상극하는 십성, 합과 충의 동시 발생, "
+    "신강한데 관성이 없는 구조)이 만드는 내적 갈등과, 그 갈등을 그렇게 처리한 대가를 짚습니다. 이 챕터에서만 나오는 통찰이어야 합니다.\n"
+    "4) 시기 — 제공된 대운·세운·월운 값만으로 분기점을 짚습니다. 어떤 달·해에 무엇이 달라지는지, 그때 무엇을 준비할지.\n"
+    "5) 실행 — 오늘부터 할 수 있는 행동 2~3가지. '~해 보세요'가 아니라 '무엇을, 언제, 어떻게'까지 적습니다.\n"
+    "\n"
+    "[문장 규칙]\n"
+    "- '~입니다'로 끝나는 문장을 세 번 연속 쓰지 마세요. 종결을 섞고, 문장 길이를 짧게·길게 번갈아 리듬을 만드세요.\n"
+    "- 같은 단어를 문단 안에서 세 번 이상 반복하지 마세요. '에너지', '흐름', '균형'은 챕터당 한 번까지만 씁니다.\n"
+    "- 다른 챕터와 같은 문장·같은 사례를 재사용하지 마세요. 챕터마다 전면에 세우는 근거가 달라야 합니다.\n"
+    "- 냉철하고 직설적으로 씁니다. 위로보다 정확히 찌르는 쪽을 택하되 모욕하거나 겁주지 않습니다.\n"
+    "- 미래는 '~하는 흐름입니다', '~할 가능성이 큽니다'로 씁니다. 결혼·임신 시기, 질병, 투자 수익의 확정 예언과 "
+    "의료·법률·투자 조언은 금지입니다.\n"
+    "- 초안의 사실관계와 근거는 유지하되 문장은 완전히 새로 씁니다. 초안 문장을 그대로 옮기지 마세요.\n"
 )
+
+# 챕터별로 전면에 세울 각도 — 같은 사주라도 챕터마다 다른 근거를 쓰게 만든다.
+AI_CHAPTER_ANGLES = {
+    "marriage": {
+        1: "배우자궁(일지)만 봅니다: 일지의 글자·오행·십성·12운성·지장간, 일지에 걸린 합충형파해. "
+           "'상대가 어떤 사람인가'보다 '내가 그 자리에서 반복하는 태도'를 먼저 씁니다. "
+           "장면은 같이 사는 집 안의 규칙(수납·청소·돈 관리·주말 계획)과, 서운함을 꺼내는 방식.",
+        2: "배우자성만 봅니다: 개수(겉·지장간), 놓인 자리, 그 오행이 용신인지 기신인지, 공망 여부. "
+           "만남의 통로(소개·직장·일상·온라인)와 마음이 열리는 조건을 씁니다. "
+           "배우자성이 0개라면 '기준이 내 안에만 있다'는 구조를 중심에 둡니다.",
+        3: "대운만 봅니다: 제공된 대운표의 간지·십성·용신 여부·원국관계·시작 나이. "
+           "10년 단위로 관계의 판이 어떻게 바뀌는지, 지금 대운에서 무엇을 만들어 두어야 다음 대운에 쓰이는지.",
+        4: "세운만 봅니다: 후보 연도·간지·관계 지수·일지와의 합충·배우자성 접촉. "
+           "'결혼한다'는 예언이 아니라, 어떤 사건 형태로 문이 열리는지(동거 논의·양가 인사·이사·직장 이동)를 씁니다.",
+        5: "어떤 사람이 맞는지만 봅니다: 용신·희신, 일간과 배우자성의 생극, 일지의 육합·삼합·충 짝. "
+           "직업군·생활 리듬·대화 속도·돈 쓰는 방식까지 구체적으로. 피해야 할 유형도 한 문단.",
+        6: "반복되는 패턴과 기술만 봅니다: 십성 세력, 구조 판정(플래그), 신살, 배우자궁에 걸린 흉작용. "
+           "갈등이 터지는 장면과 그 대가를 쓰고, 마지막 문단은 오늘 할 수 있는 행동 3가지로 끝냅니다.",
+    },
+    "newyear": {
+        1: "세운이 원국에 들어오는 방식만 봅니다: 천간의 십성과 원국 천간 합충, 지지의 십성과 원국 지지 관계, "
+           "지장간, 12운성, 조후(냉난조습) 변화. '올해 이런 일이 생긴다'가 아니라 '어느 자리가 먼저 흔들리는가'.",
+        2: "한 해 총평만 봅니다: 종합 지수와 지난해 대비, 영역별 상위·하위, 대운 위에서의 위치, "
+           "용신·기신 접촉. 좋고 나쁨의 나열이 아니라 '올해 무엇에 힘을 싣고 무엇을 미룰지'를 정합니다.",
+        3: "재물과 일만 봅니다: 재성·관성·식상 개수, 세운 십성의 돈 통로, 원국 구조 판정(재다신약·비겁쟁재 등). "
+           "돈이 새는 구체적 경로와 수입 구조를 바꾸는 방법. 직장에서의 장면(평가·보고·이직)도 함께.",
+        4: "연애와 관계만 봅니다: 배우자성 접촉, 세운 십성이 말의 속도에 미치는 영향, 갈등이 터지는 장면. "
+           "관계를 원한다면 무엇을 해야 하는지 구체적으로.",
+        5: "열두 달의 흐름만 봅니다: 절입일 기준 월건, 상반기와 하반기의 온도 차, 특정 달에 몰리는 일. "
+           "표의 지수를 절대 점수로 읽지 말고 달끼리 비교하는 상대값으로 설명합니다.",
+        6: "기회의 달과 조심할 달만 봅니다: 상위 3개월·하위 3개월의 월건과 이유, 분기별로 무엇을 할지, "
+           "되돌리기 어려운 결정을 피할 달. 마지막 문단은 올해의 실행 3가지로 끝냅니다.",
+    },
+    "nature": {
+        1: "일간 하나만 봅니다: 일간의 글자와 상징, 태어난 달의 계절(냉난조습), 득령·득지·득세, 일지의 12운성과 십성. "
+           "기질의 강점과 그림자, 스트레스를 받을 때 몸과 말이 먼저 보이는 신호.",
+        2: "오행 분포만 봅니다: 비율, 30%를 넘는 기운, 0%인 기운, 용신·희신·기신 접촉. "
+           "가장 두꺼운 기운이 만드는 습관과 가장 얇은 기운이 만드는 숙제를 생활 장면으로.",
+        3: "십성 구조만 봅니다: 세력 순위, 두 번째 세력과의 긴장, 비어 있는 축, 구조 판정(플래그). "
+           "일하는 방식, 사람을 대하는 방식, 결정을 내리는 순서를 구체적으로.",
+        4: "기운의 세기와 그릇만 봅니다: 신강·신약 판정 근거(비겁+인성 비율, 득령·득지·득세), 격국, 용신 산출 근거. "
+           "그 그릇이 어떤 판에서 인정받는지, 대운에서 세기가 바뀌는 때.",
+        5: "일과 관계의 스타일만 봅니다: 재성·관성·식상의 유무와 세력, 일지의 십성. "
+           "직업 적성, 돈 버는 방식, 관계에서 반복하는 요구를 장면으로.",
+        6: "나를 살리는 환경만 봅니다: 용신·희신 오행, 신살, 공망, 팔택 방위. "
+           "색·장소·사람·습관·시간대를 구체적으로. 마지막 문단은 이번 주에 바꿀 수 있는 3가지로 끝냅니다.",
+    },
+}
 
 
 def _gemini_prompt(chart, base, chapter_index=None, facts=None):
     """챕터 묶음(또는 전체)을 위한 프롬프트. 계산값 전체와 초안을 함께 넘긴다."""
     data = _gemini_chart_data(chart, base, facts)
     chapters = base.get("chapters") or []
+    angles = AI_CHAPTER_ANGLES.get(base.get("topic") or "", {})
     if chapter_index is None:
-        ask = (
-            "이번 작업: 아래 챕터 6개를 모두 다시 쓰세요. 챕터 수와 순서는 초안과 같아야 합니다.\n"
-            f"챕터마다 문단 5~6개, 챕터당 {AI_TARGET_CHAPTER_CHARS}. 전체 합계 9,000~12,000자(공백 제외 기준 8,000자 이상).\n"
-            "챕터 사이에 같은 문장을 재사용하지 말고, 각 챕터가 서로 다른 구조 근거를 전면에 세우게 하세요.\n"
-            "출력: {\"chapters\":[{\"title\":\"...\",\"paragraphs\":[\"...\"]}, ...]} — 챕터 6개.\n"
-        )
-        target = None
+        idxs = list(range(len(chapters)))
     else:
         idxs = list(chapter_index) if isinstance(chapter_index, (list, tuple)) else [chapter_index]
         idxs = sorted({max(0, min(int(i), len(chapters) - 1)) for i in idxs})
-        targets = [{"no": (chapters[i] or {}).get("no"), "제목": (chapters[i] or {}).get("title"),
-                    "부제": (chapters[i] or {}).get("subtitle"),
-                    "초안문단": (chapters[i] or {}).get("paragraphs")} for i in idxs]
-        others = [f"{c.get('no')}. {c.get('title')}" for i, c in enumerate(chapters) if i not in idxs]
-        ask = (
-            f"이번 작업: 아래 '이번 챕터' {len(targets)}개만 다시 쓰세요. 제목과 순서는 주어진 그대로 씁니다.\n"
-            f"챕터마다 문단 5~7개, 각 문단 350~500자, 챕터 합계 {AI_TARGET_CHAPTER_CHARS}.\n"
-            f"두 챕터가 같은 말을 반복하지 않게, 각 챕터의 각도를 다르게 잡으세요. 다른 챕터: {', '.join(others)}\n"
-            "출력: {\"chapters\":[{\"title\":\"...\",\"paragraphs\":[\"...\"]}, ...]} — 정확히 "
-            + str(len(targets)) + "개.\n"
-        )
-        target = targets if len(targets) > 1 else targets[0]
+    targets = [{"no": (chapters[i] or {}).get("no"), "제목": (chapters[i] or {}).get("title"),
+                "부제": (chapters[i] or {}).get("subtitle"),
+                "이_챕터의_각도": angles.get(i + 1, ""),
+                "초안문단": (chapters[i] or {}).get("paragraphs")} for i in idxs]
+    others = [f"{c.get('no')}. {c.get('title')}" for i, c in enumerate(chapters) if i not in idxs]
+    ask = (
+        f"이번 작업: 아래 '이번 챕터' {len(targets)}개만 다시 쓰세요. 제목과 순서는 주어진 그대로 씁니다.\n"
+        f"챕터마다 문단 5~6개, 각 문단 360~430자, 챕터 합계 {AI_TARGET_CHAPTER_CHARS}.\n"
+        "각 챕터의 '이_챕터의_각도'에 적힌 근거만 전면에 세우고, 다른 챕터의 근거를 가져와 반복하지 마세요.\n"
+        + (f"같은 리포트의 다른 챕터(내용을 겹치지 말 것): {', '.join(others)}\n" if others else "")
+        + "출력: {\"chapters\":[{\"title\":\"...\",\"paragraphs\":[\"...\"]}, ...]} — 정확히 "
+        + str(len(targets)) + "개. JSON 외의 문장은 쓰지 마세요.\n"
+    )
     return (
         _GEMINI_RULES
         + "\n[계산 데이터 — 이 값 밖의 간지·수치를 쓰지 마세요]\n"
         + json.dumps(data, ensure_ascii=False)
         + "\n\n" + ask
-        + ("\n[이번 챕터]\n" + json.dumps(target, ensure_ascii=False) if target else "")
+        + "\n[이번 챕터]\n" + json.dumps(targets, ensure_ascii=False)
     )
 
 
 def _gemini_call(prompt, api_key, timeout=GEMINI_TIMEOUT, model=None):
     """모델 한 번 호출. 실패하면 예외를 그대로 올려 상위에서 다음 모델로 넘어간다."""
     model = model or GEMINI_MODEL
-    base_cfg = {"temperature": GEMINI_TEMPERATURE,
-                "maxOutputTokens": GEMINI_MAX_OUTPUT_TOKENS,
-                "responseMimeType": "application/json"}
-
-    def _post(cfg):
-        body = json.dumps({
-            "contents": [{"role": "user", "parts": [{"text": prompt}]}],
-            "generationConfig": cfg,
-        }).encode("utf-8")
-        req = urllib.request.Request(
-            GEMINI_URL.format(model=model) + "?key=" + urllib.parse.quote(api_key),
-            data=body, headers={"Content-Type": "application/json"}, method="POST")
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
-            return json.loads(resp.read().decode("utf-8"))
-
-    try:
-        # 사고 토큰을 끄면 22초 예산 안에 본문에 토큰을 다 쓸 수 있다.
-        payload = _post(dict(base_cfg, thinkingConfig={"thinkingBudget": 0}))
-    except urllib.error.HTTPError as exc:
-        if exc.code == 400:
-            payload = _post(base_cfg)  # 사고 설정을 지원하지 않는 모델
-        else:
-            raise
+    body = json.dumps({
+        "contents": [{"role": "user", "parts": [{"text": prompt}]}],
+        "generationConfig": {
+            "temperature": GEMINI_TEMPERATURE,
+            "maxOutputTokens": GEMINI_MAX_OUTPUT_TOKENS,
+            "responseMimeType": "application/json",
+        },
+    }).encode("utf-8")
+    req = urllib.request.Request(
+        GEMINI_URL.format(model=model) + "?key=" + urllib.parse.quote(api_key),
+        data=body, headers={"Content-Type": "application/json"}, method="POST")
+    # thinkingConfig를 보내면 이 모델군에서 400이 나 다시 한 번 호출하게 된다(요청 2배). 보내지 않는다.
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        payload = json.loads(resp.read().decode("utf-8"))
 
     text = ""
+    finish = None
     for cand in payload.get("candidates") or []:
+        finish = cand.get("finishReason") or finish
         for part in (cand.get("content") or {}).get("parts") or []:
             text += part.get("text") or ""
+    if finish == "MAX_TOKENS":
+        raise GeminiTruncated(f"gemini: 출력 한도에서 잘렸습니다 ({len(text)}자)")
     if not text.strip():
-        reason = ((payload.get("candidates") or [{}])[0] or {}).get("finishReason")
-        raise ValueError(f"gemini: 빈 응답 (finishReason={reason})")
+        raise ValueError(f"gemini: 빈 응답 (finishReason={finish})")
     return text
 
 
+class GeminiTruncated(RuntimeError):
+    """출력 토큰 한도에서 응답이 잘린 경우."""
+
+
+class GeminiUnavailable(RuntimeError):
+    """지금 호출할 수 있는 모델이 하나도 없는 경우(전부 쿨다운)."""
+
+
+def _error_detail(exc):
+    """HTTP 오류 본문에서 사람이 읽을 짧은 사유만 뽑는다."""
+    if not isinstance(exc, urllib.error.HTTPError):
+        return ""
+    try:
+        raw = exc.read().decode("utf-8", "ignore")
+    except Exception:
+        return ""
+    try:
+        msg = (json.loads(raw).get("error") or {}).get("message") or raw
+    except Exception:
+        msg = raw
+    return re.sub(r"\s+", " ", msg)[:80]
+
+
+def _reason_of(errs):
+    """모델 체인 실패 내역 → 화면·검증에 남길 짧은 사유."""
+    joined = " ".join(errs)
+    codes = re.findall(r":(\d{3})", joined)
+    if codes and all(c in ("429", "403", "402") for c in codes):
+        return "quota"
+    if any(c in ("500", "502", "503", "504") for c in codes):
+        return "overload"
+    if re.search(r"TimeoutError|URLError|OSError|시간 예산", joined):
+        return "timeout"
+    if "truncated" in joined:
+        return "truncated"
+    return "error"
+
+
 def _gemini_generate(prompt, api_key, timeout=None):
-    """모델 체인을 순서대로 시도하고, 전체 시간 예산 안에서 첫 성공 응답을 돌려준다."""
+    """모델 체인을 순서대로 시도하고, 전체 시간 예산 안에서 첫 성공 응답을 돌려준다.
+
+    - 쿨다운에 걸린 모델(429·404·연결 실패 확인)은 아예 호출하지 않는다 → 남은 모델이 없으면 즉시 종료.
+    - 429/404는 응답이 빨리 오므로 쿨다운만 남기고 바로 다음 모델로 넘어간다.
+    - 연결이 막히거나 응답이 시작되지 않은 경우에는 남은 모델을 짧은 타임아웃으로만 확인한다.
+    """
     budget = GEMINI_TIMEOUT if timeout is None else max(1.0, float(timeout))
     deadline = time.monotonic() + budget
-    models = _gemini_models()
-    last = None
     errs = []
-    for i, model in enumerate(models):
+    last = None
+    probe_only = False
+    skipped = []
+    retried = {}
+    for model in _gemini_models():
         left = deadline - time.monotonic()
-        if left <= 1.0:
+        if left <= 0.8:
+            errs.append("시간 예산 소진")
             break
-        try:
-            return _gemini_call(prompt, api_key, timeout=min(left, GEMINI_ATTEMPT_TIMEOUT), model=model)
-        except Exception as exc:
-            last = exc
-            code = getattr(exc, "code", None) or type(exc).__name__
-            detail = ""
-            if isinstance(exc, urllib.error.HTTPError):
-                try:
-                    detail = re.sub(r"\s+", " ", exc.read().decode("utf-8", "ignore"))[:70]
-                except Exception:
-                    detail = ""
-            errs.append(f"{model}:{code}{(' ' + detail) if detail else ''}")
-            if i + 1 < len(models):
-                # 404(모델 종료)는 즉시, 429/503은 잠깐 쉬고 다음 모델로.
-                pause = 0.05 if code == 404 else 0.4
-                if deadline - time.monotonic() > pause + 1.5:
-                    time.sleep(pause)
+        cool, why = _model_cooldown(model)
+        if cool:
+            skipped.append(f"{model}({why or '쿨다운'})")
+            continue
+        attempt = min(left, GEMINI_ATTEMPT_TIMEOUT)
+        if probe_only:
+            attempt = min(attempt, GEMINI_PROBE_TIMEOUT)
+        while True:
+            try:
+                return _gemini_call(prompt, api_key, timeout=attempt, model=model)
+            except urllib.error.HTTPError as exc:
+                last = exc
+                detail = _error_detail(exc)
+                # 503(모델 과부하)은 잠시 뒤 같은 모델이 정상으로 돌아오는 경우가 많다 — 한 번만 다시.
+                if exc.code in (500, 502, 503, 504) and retried.get(model, 0) < 2 \
+                        and deadline - time.monotonic() > 4.5:
+                    retried[model] = retried.get(model, 0) + 1
+                    errs.append(f"{model}:{exc.code}{(' ' + detail) if detail else ''}")
+                    time.sleep(1.2 if retried[model] == 1 else 0.8)
+                    attempt = min(deadline - time.monotonic(), GEMINI_ATTEMPT_TIMEOUT)
+                    continue
+                errs.append(f"{model}:{exc.code}{(' ' + detail) if detail else ''}")
+                if exc.code in (429, 403, 402):
+                    # 무료 한도 소진 — 같은 요청에서 다시 부르지 않고, 5분간 이 모델을 건너뛴다.
+                    _block_model(model, GEMINI_COOLDOWN, "quota")
+                elif exc.code == 404:
+                    _block_model(model, GEMINI_GONE_COOLDOWN, "gone")
+                elif exc.code == 400:
+                    _block_model(model, GEMINI_GONE_COOLDOWN, "bad-request")
+                else:
+                    probe_only = True
+                break
+            except GeminiTruncated as exc:
+                last = exc
+                errs.append(f"{model}:truncated")
+                break
+            except Exception as exc:  # 타임아웃·연결 실패·JSON 오류
+                last = exc
+                name = type(exc).__name__
+                errs.append(f"{model}:{name}")
+                if isinstance(exc, (urllib.error.URLError, TimeoutError, OSError)):
+                    _block_model(model, GEMINI_TIMEOUT_COOLDOWN, "timeout")
+                    probe_only = True
+                break
     if last is not None:
-        raise RuntimeError("gemini 실패: " + ", ".join(errs)) from last
+        err = RuntimeError("gemini 실패: " + ", ".join(errs))
+        err.reason = _reason_of(errs)
+        raise err from last
+    if skipped:
+        raise GeminiUnavailable("gemini: 사용할 수 있는 모델이 없습니다 (" + ", ".join(skipped) + ")")
     raise RuntimeError("gemini: 사용할 수 있는 모델이 없습니다." + ((" (" + ", ".join(errs) + ")") if errs else ""))
 
 
@@ -2609,19 +3333,23 @@ def _parse_chapters(raw):
 
 
 def _ai_chunk(chart, base, idxs, api_key, prompt, deadline):
-    """한 번의 호출로 받은 챕터들을 {챕터 인덱스: 문단 목록}으로 돌려준다."""
+    """한 번의 호출로 받은 챕터들을 ({챕터 인덱스: 문단 목록}, 실패 사유)로 돌려준다."""
     left = deadline - time.monotonic()
     if left <= 1.5:
-        return {}
+        return {}, "timeout"
     try:
         raw = _gemini_generate(prompt, api_key, timeout=left)
         chapters = _parse_chapters(raw)
+    except GeminiUnavailable:
+        return {}, "cooling"
+    except GeminiTruncated:
+        return {}, "truncated"
     except Exception as exc:
         try:
             print(f"[gemini] chapters {[i + 1 for i in idxs]} fallback:", exc, flush=True)
         except Exception:
             pass
-        return {}
+        return {}, getattr(exc, "reason", "error")
 
     out = {}
     titles = {i: str((base["chapters"][i] or {}).get("title") or "").strip() for i in idxs}
@@ -2634,13 +3362,19 @@ def _ai_chunk(chart, base, idxs, api_key, prompt, deadline):
             idx = next((i for i in idxs if i not in out), None)  # 제목이 바뀌었으면 순서대로
         if idx is None or idx in out:
             continue
-        paras = [str(p).strip() for p in (src.get("paragraphs") or []) if str(p).strip()]
+        paras = [re.sub(r"\s+", " ", str(p)).strip() for p in (src.get("paragraphs") or []) if str(p).strip()]
+        paras = [p for p in paras if p]
         if len(paras) < AI_MIN_PARAGRAPHS:
             continue
         if sum(len(p) for p in paras) < AI_MIN_CHAPTER_CHARS:
             continue
         out[idx] = paras
-    return out
+    return out, ("" if out else "rejected")
+
+
+def _models_live():
+    """지금 쿨다운에 걸리지 않은 모델 목록."""
+    return [m for m in _gemini_models() if not _model_cooldown(m)[0]]
 
 
 def apply_ai(chart, base):
@@ -2651,13 +3385,16 @@ def apply_ai(chart, base):
     chapters = base.get("chapters") or []
     if not chapters:
         return base
+    # 모든 모델이 쿨다운이면 프롬프트 조립도 없이 곧바로 규칙 모드(응답 0.1초 이내).
+    if not _models_live():
+        return _mark_rule(base, "cooling")
     try:
         facts = _facts(chart)
     except Exception:
         facts = None
 
     # 무료 등급은 모델당 하루 요청 수가 매우 적다(20 RPD). 한 리포트가 6번을 쓰지 않도록
-    # 챕터를 2∼3개씩 묶어 2∼3번의 호출로 끝낸다.
+    # 챕터를 2개씩 묶어 3번의 호출로 끝낸다.
     per_call = max(1, min(AI_CHAPTERS_PER_CALL, len(chapters)))
     chunks = [list(range(i, min(i + per_call, len(chapters)))) for i in range(0, len(chapters), per_call)]
 
@@ -2669,7 +3406,7 @@ def apply_ai(chart, base):
             print("[gemini] prompt fallback:", exc, flush=True)
         except Exception:
             pass
-        return base
+        return _mark_rule(base, "prompt")
 
     try:
         with ThreadPoolExecutor(max_workers=len(chunks)) as pool:
@@ -2681,24 +3418,37 @@ def apply_ai(chart, base):
             print("[gemini] fallback:", exc, flush=True)
         except Exception:
             pass
-        return base
+        return _mark_rule(base, "error")
 
     out = json.loads(json.dumps(base, ensure_ascii=False))
     ok = 0
-    for res in results:
+    reasons = []
+    for res, why in results:
         for i, paras in (res or {}).items():
             out["chapters"][i]["paragraphs"] = paras
             ok += 1
+        if why and why not in reasons:
+            reasons.append(why)
     if ok == 0:
-        return base
+        return _mark_rule(base, reasons[0] if reasons else "error")
 
     body = " ".join(p for ch in out["chapters"] for p in ch.get("paragraphs") or [])
     chars = len(re.sub(r"\s+", "", body))
     if chars < max(1500, int((base.get("chars") or 0) * 0.9)):
-        return base
+        return _mark_rule(base, "short")
     out["chars"] = chars
     out["mode"] = "gemini"
     out["ai_chapters"] = ok
+    if reasons:
+        out["ai_reason"] = reasons[0]
+    return out
+
+
+def _mark_rule(base, reason):
+    """규칙 모드로 내려갔을 때 이유만 남긴다(화면에는 쓰지 않고 진단·검증용)."""
+    out = json.loads(json.dumps(base, ensure_ascii=False))
+    out["mode"] = base.get("mode", "rule")
+    out["ai_reason"] = reason
     return out
 
 
