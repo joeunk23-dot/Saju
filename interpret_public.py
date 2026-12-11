@@ -13,9 +13,11 @@
 import json
 import os
 import re
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
+from concurrent.futures import ThreadPoolExecutor
 from datetime import date
 
 import engine
@@ -2313,95 +2315,384 @@ def public_chart(chart):
 
 
 # ---------------------------------------------------------------------------
-# 9. 선택 AI 모드 (Gemini 무료 등급) — 실패하면 기본 모드로 폴백
+# 9. 선택 AI 모드 (Gemini) — 실패하면 기본 모드로 폴백
 # ---------------------------------------------------------------------------
-
-GEMINI_MODEL = os.environ.get("GEMINI_MODEL", "gemini-2.0-flash")
+#
+# 2026-12 확인: Google은 신규 사용자에게 gemini-2.0-flash / gemini-2.5-flash를 더 이상
+# 열어 주지 않는다(404 "no longer available to new users"). 그래서 기본값은 실제로 동작하는
+# Flash 모델로 두고, GEMINI_MODEL 환경변수로 덮어쓸 수 있게 했다. 어느 모델이든 404·429·503으로
+# 실패하면 아래 체인을 순서대로 시도한다.
+GEMINI_MODEL = os.environ.get("GEMINI_MODEL", "gemini-3.6-flash")
+GEMINI_MODEL_FALLBACKS = ("gemini-3.6-flash", "gemini-3.5-flash", "gemini-3.5-flash-lite",
+                          "gemini-2.5-flash", "gemini-2.0-flash")
 GEMINI_URL = "https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
+GEMINI_TEMPERATURE = 0.65
+GEMINI_MAX_OUTPUT_TOKENS = 8192
+# Vercel 서버리스 maxDuration 30초 안에서 안전하게 끝나도록 전체 예산을 22초로 잡는다.
+GEMINI_TIMEOUT = float(os.environ.get("GEMINI_TIMEOUT", "22"))
+# 모델 한 번 시도에 쓸 수 있는 최대 시간. 한 모델이 늘어지면 다음 모델로 넘어갈 여지를 남긴다.
+GEMINI_ATTEMPT_TIMEOUT = 14.0
+
+# 챕터 하나가 갖춰야 할 최소 분량/문단 수 (6챕터 × 1,800~2,200자 ≈ 8,000~12,000자)
+AI_MIN_PARAGRAPHS = 3
+AI_MIN_CHAPTER_CHARS = 700
+AI_TARGET_CHAPTER_CHARS = "1,800~2,200자(공백 제외 기준 1,600자 이상)"
+# 무료 등급 RPD(모델당 20회/일) 때문에 한 리포트의 호출 수를 3번 이하로 묶는다.
+AI_CHAPTERS_PER_CALL = int(os.environ.get("GEMINI_CHAPTERS_PER_CALL", "2"))
 
 
 def gemini_available():
     return bool(os.environ.get("GEMINI_API_KEY"))
 
 
-def _gemini_prompt(chart, base):
-    data = {
-        "원국": chart.get("pillars"),
-        "일간": chart.get("day_master"),
-        "신강신약": (chart.get("strength") or {}).get("verdict"),
-        "격국": (chart.get("gyeokguk") or {}).get("name"),
-        "용신": (chart.get("yongsin") or {}).get("primary"),
-        "희신": (chart.get("yongsin") or {}).get("secondary"),
-        "오행비율": (chart.get("elements") or {}).get("percent"),
-        "십성": base.get("basis"),
+def _gemini_models():
+    out = []
+    for m in (os.environ.get("GEMINI_MODEL") or GEMINI_MODEL,) + tuple(GEMINI_MODEL_FALLBACKS):
+        m = (m or "").strip()
+        if m and m not in out:
+            out.append(m)
+    return out
+
+
+def _gemini_chart_data(chart, base, facts=None):
+    """Gemini에 넘길 만세력 계산값 전체. 계산에 없는 값은 여기 들어가지 않는다."""
+    f = facts or _facts(chart)
+    ps = f["ps"]
+    tg = chart.get("ten_gods") or {}
+    label_of = (("year", "년주"), ("month", "월주"), ("day", "일주"), ("hour", "시주"))
+
+    won = {}
+    for key, label in label_of:
+        p = ps.get(key) or {}
+        if p.get("pillar"):
+            won[label] = p["pillar"]
+        elif p.get("stem"):
+            won[label] = p["stem"] + "(시 미상)"
+
+    jijanggan = {}
+    for key, label in label_of:
+        hid = (tg.get(key) or {}).get("hidden") or []
+        if hid:
+            jijanggan[label] = [f"{h.get('stem')}({h.get('god')})" for h in hid if h.get("stem")]
+
+    season = f["season"] or {}
+    strength = f["strength"] or {}
+    gyeok = chart.get("gyeokguk") or {}
+    yong = f["yong"] or {}
+
+    daewoon = []
+    for row in (chart.get("daewoon_struct") or {}).get("list") or []:
+        daewoon.append({
+            "간지": row.get("pillar"),
+            "나이": f"{row.get('start_age')}~{(row.get('start_age') or 0) + 10}세",
+            "기간": f"{(row.get('start_date') or '')[:4]}~{(row.get('end_date') or '')[:4]}",
+            "십성": f"{row.get('stem_god')}/{row.get('branch_god')}",
+            "용신여부": row.get("favor"),
+            "원국관계": row.get("relations") or [],
+        })
+
+    try:
+        seun = engine.sewoon_for(2027, chart["day_master"])
+        seun = {"연도": seun.get("year"), "간지": seun.get("pillar"),
+                "십성": f"{seun.get('stem_god')}/{seun.get('branch_god')}",
+                "12운성": seun.get("unseong")}
+    except Exception:
+        seun = None
+
+    months = []
+    try:
+        for m in engine.monthly_for(2027, chart["day_master"]):
+            months.append({"월": m.get("month"), "간지": m.get("pillar"),
+                           "절입": (m.get("start") or "")[:10],
+                           "십성": f"{m.get('stem_god')}/{m.get('branch_god')}"})
+    except Exception:
+        pass
+
+    rels = [f"{r.get('type')} {r.get('pair')} — {r.get('effect')}" for r in (f["rels"] or [])]
+    sinsal = [{"이름": s.get("name"), "자리": s.get("hit")} for s in (f["sinsal"] or [])]
+    gongmang = f.get("gongmang") or {}
+
+    chapters = base.get("chapters") or []
+    return {
         "주제": base.get("title"),
-        "챕터": [c["title"] for c in base["chapters"]],
-        "초안": [{"title": c["title"], "paragraphs": c["paragraphs"]} for c in base["chapters"]],
+        "한줄요약": base.get("lede"),
+        "핵심포인트": base.get("key_points"),
+        "원국": won,
+        "지장간": jijanggan,
+        "일간": {"글자": f["dm"], "오행": f["dm_elem"],
+                 "상징": (chart.get("analysis") or {}).get("day_master_desc")},
+        "월지": {"지지": f["month_branch"], "계절": season.get("season"),
+                 "조후": season.get("johu"), "계절감": season.get("feel"),
+                 "필요한 기운": season.get("need")},
+        "신강신약": {"판정": f["verdict"], "근거": strength.get("basis"),
+                     "비겁+인성 비율": strength.get("support_pct"),
+                     "득령": bool(strength.get("deukryeong")),
+                     "득지": bool(strength.get("deukji")),
+                     "득세": bool(strength.get("deukse"))},
+        "격국": {"이름": gyeok.get("name"), "근거": gyeok.get("basis")},
+        "용신": {"용신": yong.get("primary"), "희신": yong.get("secondary"),
+                 "기신": yong.get("avoid"), "조후": yong.get("johu"),
+                 "근거": yong.get("reason") or yong.get("basis")},
+        "오행": {"비율": f["pct"], "개수": (chart.get("elements") or {}).get("count")},
+        "십성": {"세력": [{"묶음": g, "가중치": w} for g, w in (f["ordered"] or [])],
+                 "십성별 개수": f["group_tot"]},
+        "원국관계": rels,
+        "공망": {"공망": gongmang.get("gongmang"), "맞은 자리": gongmang.get("hits")},
+        "신살": sinsal,
+        "대운": daewoon,
+        "2027세운": seun,
+        "2027월운": months,
+        "근거목록": base.get("basis"),
+        "챕터": [{"no": c.get("no"), "제목": c.get("title"), "부제": c.get("subtitle"),
+                  "초안문단": c.get("paragraphs")} for c in chapters],
     }
+
+
+_GEMINI_RULES = (
+    "당신은 20년 넘게 한국 사주를 상담해 온 명리 상담가입니다. 인터넷에 흔한 운세 문장이 아니라, "
+    "계산된 만세력의 구조를 정확히 읽어 내는 '운명서재' 수준의 장문 심층 풀이를 씁니다.\n"
+    "문체는 '~입니다/~합니다'체로, 의뢰인에게 직접 말하듯 씁니다.\n"
+    "\n"
+    "[문단 구성 — 이 순서를 지키세요]\n"
+    "분량 목표: 챕터마다 문단 5~7개, 문단당 350~500자. 짧은 요약문으로 끝내지 말고 문단마다 하나의 주장을 끝까지 전개하세요. "
+    "챕터 합계가 1,600자(공백 제외)에 못 미치면 분량 미달로 실패입니다.\n"
+    "1) 진단: 이 챕터의 결론을 첫 문장에서 단정합니다. 근거가 되는 기둥·십성·오행·합충을 같은 문단 안에서 반드시 명시합니다.\n"
+    "2) 작동 방식: 그 구조가 일상에서 어떻게 굴러가는지 구체적 장면으로 보여 줍니다. 직장 정치, 돈이 새는 경로, "
+    "관계의 반복 패턴, 결정을 미루는 방식, 시간 감각 같은 실제 장면이어야 합니다.\n"
+    "3) 모순과 대가: 원국 안의 어긋남(예: 한랭한 월지와 숨은 불, 비어 있는 오행, 상극하는 십성, 합과 충의 동시 발생, "
+    "신강한데 관성이 없는 구조)이 만드는 내적 갈등과 그 대가를 짚습니다. 여기서만 나오는 통찰이어야 합니다.\n"
+    "4) 시기: 대운·세운·월운 중 제공된 값만 써서 흐름을 짚습니다. 없는 연도는 말하지 않습니다.\n"
+    "5) 실행: 오늘 바로 할 수 있는 구체 행동 2~3가지. '균형을 찾으세요' 같은 추상어는 금지입니다.\n"
+    "\n"
+    "[근거 규칙]\n"
+    "- 모든 주장은 제공된 계산값의 특정 항목(어느 기둥, 어느 십성, 어느 오행, 어느 합충)과 연결되어야 합니다. "
+    "근거를 댈 수 없는 문장은 쓰지 마세요.\n"
+    "- 간지·연도·퍼센트·신살·격국은 제공된 값만 사용합니다. 계산에 없는 간지나 숫자를 만들어 내면 실패입니다.\n"
+    "- 바넘 효과 금지: 누구에게나 맞는 문장, '겉으로는 밝지만 속으로는 외롭다'식 이중 수용 문장, "
+    "'긍정적인 마음가짐이 중요합니다' 같은 위로성 일반론을 쓰지 마세요.\n"
+    "- 냉철하고 직설적으로 씁니다. 위로보다 정확히 찌르는 쪽을 택합니다. 단, 모욕하거나 겁주지 않습니다.\n"
+    "- 미래는 단정하지 말고 '~하는 흐름입니다', '~할 가능성이 큽니다'로 씁니다. 결혼·임신 시기, 질병, "
+    "투자 수익의 확정 예언과 의료·법률·투자 조언은 금지입니다.\n"
+    "- 초안의 사실관계와 근거는 유지하되 문장은 완전히 새로 씁니다. 초안 표현을 그대로 옮기지 마세요.\n"
+    "- 다른 챕터와 같은 말을 반복하지 마세요. 이 챕터만의 각도를 끝까지 밀어붙이세요.\n"
+)
+
+
+def _gemini_prompt(chart, base, chapter_index=None, facts=None):
+    """챕터 묶음(또는 전체)을 위한 프롬프트. 계산값 전체와 초안을 함께 넘긴다."""
+    data = _gemini_chart_data(chart, base, facts)
+    chapters = base.get("chapters") or []
+    if chapter_index is None:
+        ask = (
+            "이번 작업: 아래 챕터 6개를 모두 다시 쓰세요. 챕터 수와 순서는 초안과 같아야 합니다.\n"
+            f"챕터마다 문단 5~6개, 챕터당 {AI_TARGET_CHAPTER_CHARS}. 전체 합계 9,000~12,000자(공백 제외 기준 8,000자 이상).\n"
+            "챕터 사이에 같은 문장을 재사용하지 말고, 각 챕터가 서로 다른 구조 근거를 전면에 세우게 하세요.\n"
+            "출력: {\"chapters\":[{\"title\":\"...\",\"paragraphs\":[\"...\"]}, ...]} — 챕터 6개.\n"
+        )
+        target = None
+    else:
+        idxs = list(chapter_index) if isinstance(chapter_index, (list, tuple)) else [chapter_index]
+        idxs = sorted({max(0, min(int(i), len(chapters) - 1)) for i in idxs})
+        targets = [{"no": (chapters[i] or {}).get("no"), "제목": (chapters[i] or {}).get("title"),
+                    "부제": (chapters[i] or {}).get("subtitle"),
+                    "초안문단": (chapters[i] or {}).get("paragraphs")} for i in idxs]
+        others = [f"{c.get('no')}. {c.get('title')}" for i, c in enumerate(chapters) if i not in idxs]
+        ask = (
+            f"이번 작업: 아래 '이번 챕터' {len(targets)}개만 다시 쓰세요. 제목과 순서는 주어진 그대로 씁니다.\n"
+            f"챕터마다 문단 5~7개, 각 문단 350~500자, 챕터 합계 {AI_TARGET_CHAPTER_CHARS}.\n"
+            f"두 챕터가 같은 말을 반복하지 않게, 각 챕터의 각도를 다르게 잡으세요. 다른 챕터: {', '.join(others)}\n"
+            "출력: {\"chapters\":[{\"title\":\"...\",\"paragraphs\":[\"...\"]}, ...]} — 정확히 "
+            + str(len(targets)) + "개.\n"
+        )
+        target = targets if len(targets) > 1 else targets[0]
     return (
-        "당신은 20년 경력의 한국 명리 상담가입니다. 아래 계산된 만세력 값과 초안을 바탕으로, "
-        "의뢰인에게 직접 말하듯 냉철하고 구체적인 한국어 상담 글을 다시 써 주세요.\n"
-        "규칙:\n"
-        "1. 초안과 같은 챕터 수, 같은 순서를 유지하고 각 챕터마다 3~4개 문단을 쓰세요.\n"
-        "2. 초안에 있는 간지·수치·연도만 사용하고, 새로운 간지나 숫자를 만들지 마세요.\n"
-        "2-1. 초안이 짚은 구조 근거(어느 기둥, 어느 십성, 어느 오행의 과다·결손)를 그대로 유지하고, "
-        "누구에게나 해당할 법한 일반론으로 희석하지 마세요.\n"
-        "3. 미래를 단정하지 말고 '~하는 흐름입니다'처럼 가능성으로 표현하세요.\n"
-        "4. 의료·법률·투자 조언, 결혼·임신 시기의 확정적 예언은 쓰지 마세요.\n"
-        "5. 문단은 3~6문장, 전체 분량은 초안과 비슷하거나 조금 더 길게 쓰세요.\n"
-        "6. 반드시 JSON만 출력하세요. 형식: {\"chapters\":[{\"title\":\"...\",\"paragraphs\":[\"...\",\"...\"]}]}\n\n"
-        "계산 데이터:\n" + json.dumps(data, ensure_ascii=False)
+        _GEMINI_RULES
+        + "\n[계산 데이터 — 이 값 밖의 간지·수치를 쓰지 마세요]\n"
+        + json.dumps(data, ensure_ascii=False)
+        + "\n\n" + ask
+        + ("\n[이번 챕터]\n" + json.dumps(target, ensure_ascii=False) if target else "")
     )
 
 
-def _gemini_call(prompt, api_key, timeout=25):
-    body = json.dumps({
-        "contents": [{"role": "user", "parts": [{"text": prompt}]}],
-        "generationConfig": {"temperature": 0.8, "maxOutputTokens": 4096,
-                             "responseMimeType": "application/json"},
-    }).encode("utf-8")
-    req = urllib.request.Request(
-        GEMINI_URL.format(model=GEMINI_MODEL) + "?key=" + urllib.parse.quote(api_key),
-        data=body, headers={"Content-Type": "application/json"}, method="POST")
-    with urllib.request.urlopen(req, timeout=timeout) as resp:
-        payload = json.loads(resp.read().decode("utf-8"))
+def _gemini_call(prompt, api_key, timeout=GEMINI_TIMEOUT, model=None):
+    """모델 한 번 호출. 실패하면 예외를 그대로 올려 상위에서 다음 모델로 넘어간다."""
+    model = model or GEMINI_MODEL
+    base_cfg = {"temperature": GEMINI_TEMPERATURE,
+                "maxOutputTokens": GEMINI_MAX_OUTPUT_TOKENS,
+                "responseMimeType": "application/json"}
+
+    def _post(cfg):
+        body = json.dumps({
+            "contents": [{"role": "user", "parts": [{"text": prompt}]}],
+            "generationConfig": cfg,
+        }).encode("utf-8")
+        req = urllib.request.Request(
+            GEMINI_URL.format(model=model) + "?key=" + urllib.parse.quote(api_key),
+            data=body, headers={"Content-Type": "application/json"}, method="POST")
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            return json.loads(resp.read().decode("utf-8"))
+
+    try:
+        # 사고 토큰을 끄면 22초 예산 안에 본문에 토큰을 다 쓸 수 있다.
+        payload = _post(dict(base_cfg, thinkingConfig={"thinkingBudget": 0}))
+    except urllib.error.HTTPError as exc:
+        if exc.code == 400:
+            payload = _post(base_cfg)  # 사고 설정을 지원하지 않는 모델
+        else:
+            raise
+
     text = ""
     for cand in payload.get("candidates") or []:
         for part in (cand.get("content") or {}).get("parts") or []:
             text += part.get("text") or ""
+    if not text.strip():
+        reason = ((payload.get("candidates") or [{}])[0] or {}).get("finishReason")
+        raise ValueError(f"gemini: 빈 응답 (finishReason={reason})")
     return text
 
 
+def _gemini_generate(prompt, api_key, timeout=None):
+    """모델 체인을 순서대로 시도하고, 전체 시간 예산 안에서 첫 성공 응답을 돌려준다."""
+    budget = GEMINI_TIMEOUT if timeout is None else max(1.0, float(timeout))
+    deadline = time.monotonic() + budget
+    models = _gemini_models()
+    last = None
+    errs = []
+    for i, model in enumerate(models):
+        left = deadline - time.monotonic()
+        if left <= 1.0:
+            break
+        try:
+            return _gemini_call(prompt, api_key, timeout=min(left, GEMINI_ATTEMPT_TIMEOUT), model=model)
+        except Exception as exc:
+            last = exc
+            code = getattr(exc, "code", None) or type(exc).__name__
+            detail = ""
+            if isinstance(exc, urllib.error.HTTPError):
+                try:
+                    detail = re.sub(r"\s+", " ", exc.read().decode("utf-8", "ignore"))[:70]
+                except Exception:
+                    detail = ""
+            errs.append(f"{model}:{code}{(' ' + detail) if detail else ''}")
+            if i + 1 < len(models):
+                # 404(모델 종료)는 즉시, 429/503은 잠깐 쉬고 다음 모델로.
+                pause = 0.05 if code == 404 else 0.4
+                if deadline - time.monotonic() > pause + 1.5:
+                    time.sleep(pause)
+    if last is not None:
+        raise RuntimeError("gemini 실패: " + ", ".join(errs)) from last
+    raise RuntimeError("gemini: 사용할 수 있는 모델이 없습니다." + ((" (" + ", ".join(errs) + ")") if errs else ""))
+
+
+def _parse_chapters(raw):
+    text = (raw or "").strip()
+    if text.startswith("```"):
+        text = re.sub(r"^```(?:json)?\s*|\s*```$", "", text, flags=re.M).strip()
+    try:
+        obj = json.loads(text)
+    except Exception:
+        i, j = text.find("{"), text.rfind("}")
+        if i < 0 or j <= i:
+            raise ValueError("gemini: JSON을 찾지 못했습니다.")
+        obj = json.loads(text[i:j + 1])
+    chapters = obj.get("chapters") if isinstance(obj, dict) else None
+    if not isinstance(chapters, list) or not chapters:
+        raise ValueError("gemini: chapters 없음")
+    return chapters
+
+
+def _ai_chunk(chart, base, idxs, api_key, prompt, deadline):
+    """한 번의 호출로 받은 챕터들을 {챕터 인덱스: 문단 목록}으로 돌려준다."""
+    left = deadline - time.monotonic()
+    if left <= 1.5:
+        return {}
+    try:
+        raw = _gemini_generate(prompt, api_key, timeout=left)
+        chapters = _parse_chapters(raw)
+    except Exception as exc:
+        try:
+            print(f"[gemini] chapters {[i + 1 for i in idxs]} fallback:", exc, flush=True)
+        except Exception:
+            pass
+        return {}
+
+    out = {}
+    titles = {i: str((base["chapters"][i] or {}).get("title") or "").strip() for i in idxs}
+    for src in chapters:
+        if not isinstance(src, dict):
+            continue
+        title = str(src.get("title") or "").strip()
+        idx = next((i for i in idxs if title and titles.get(i) == title), None)
+        if idx is None:
+            idx = next((i for i in idxs if i not in out), None)  # 제목이 바뀌었으면 순서대로
+        if idx is None or idx in out:
+            continue
+        paras = [str(p).strip() for p in (src.get("paragraphs") or []) if str(p).strip()]
+        if len(paras) < AI_MIN_PARAGRAPHS:
+            continue
+        if sum(len(p) for p in paras) < AI_MIN_CHAPTER_CHARS:
+            continue
+        out[idx] = paras
+    return out
+
+
 def apply_ai(chart, base):
-    """Gemini가 있으면 문장을 다듬는다. 어떤 이유로든 실패하면 base를 그대로 돌려준다."""
+    """Gemini가 있으면 챕터를 묶음으로 나눠 장문을 쓴다. 실패한 챕터는 초안을 그대로 둔다."""
     key = os.environ.get("GEMINI_API_KEY")
     if not key:
         return base
+    chapters = base.get("chapters") or []
+    if not chapters:
+        return base
     try:
-        raw = _gemini_call(_gemini_prompt(chart, base), key)
-        raw = re.sub(r"^```(?:json)?|```$", "", raw.strip(), flags=re.M).strip()
-        obj = json.loads(raw)
-        chapters = obj.get("chapters") or []
-        if len(chapters) != len(base["chapters"]):
-            return base
-        out = json.loads(json.dumps(base, ensure_ascii=False))
-        for src, dst in zip(chapters, out["chapters"]):
-            paras = [str(p).strip() for p in (src.get("paragraphs") or []) if str(p).strip()]
-            if len(paras) < 2:
-                return base
-            dst["paragraphs"] = paras
-        body = " ".join(p for ch in out["chapters"] for p in ch.get("paragraphs", []))
-        if len(re.sub(r"\s+", "", body)) < 1200:
-            return base
-        out["chars"] = len(re.sub(r"\s+", "", body))
-        out["mode"] = "gemini"
-        return out
-    except Exception as exc:  # 키 오류·한도·네트워크·형식 오류 모두 기본 모드로
+        facts = _facts(chart)
+    except Exception:
+        facts = None
+
+    # 무료 등급은 모델당 하루 요청 수가 매우 적다(20 RPD). 한 리포트가 6번을 쓰지 않도록
+    # 챕터를 2∼3개씩 묶어 2∼3번의 호출로 끝낸다.
+    per_call = max(1, min(AI_CHAPTERS_PER_CALL, len(chapters)))
+    chunks = [list(range(i, min(i + per_call, len(chapters)))) for i in range(0, len(chapters), per_call)]
+
+    deadline = time.monotonic() + GEMINI_TIMEOUT
+    try:
+        prompts = [_gemini_prompt(chart, base, c, facts) for c in chunks]
+    except Exception as exc:
+        try:
+            print("[gemini] prompt fallback:", exc, flush=True)
+        except Exception:
+            pass
+        return base
+
+    try:
+        with ThreadPoolExecutor(max_workers=len(chunks)) as pool:
+            results = list(pool.map(
+                lambda k: _ai_chunk(chart, base, chunks[k], key, prompts[k], deadline),
+                range(len(chunks))))
+    except Exception as exc:
         try:
             print("[gemini] fallback:", exc, flush=True)
         except Exception:
             pass
         return base
+
+    out = json.loads(json.dumps(base, ensure_ascii=False))
+    ok = 0
+    for res in results:
+        for i, paras in (res or {}).items():
+            out["chapters"][i]["paragraphs"] = paras
+            ok += 1
+    if ok == 0:
+        return base
+
+    body = " ".join(p for ch in out["chapters"] for p in ch.get("paragraphs") or [])
+    chars = len(re.sub(r"\s+", "", body))
+    if chars < max(1500, int((base.get("chars") or 0) * 0.9)):
+        return base
+    out["chars"] = chars
+    out["mode"] = "gemini"
+    out["ai_chapters"] = ok
+    return out
 
 
 if __name__ == "__main__":
