@@ -1,0 +1,5 @@
+__pycache__/
+*.pyc
+.vercel/
+screens/_crop/
+.DS_Store
