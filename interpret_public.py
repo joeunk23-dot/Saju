@@ -2322,6 +2322,13 @@ def public_chart(chart):
 # 열어 주지 않는다(404 "no longer available to new users"). 그래서 기본값은 실제로 동작하는
 # Flash 모델로 두고, GEMINI_MODEL 환경변수로 덮어쓸 수 있게 했다. 어느 모델이든 404·429·503으로
 # 실패하면 아래 체인을 순서대로 시도한다.
+def _env_num(name, default, cast=float):
+    try:
+        return cast(os.environ.get(name) or default)
+    except Exception:
+        return cast(default)
+
+
 GEMINI_MODEL = os.environ.get("GEMINI_MODEL", "gemini-3.6-flash")
 GEMINI_MODEL_FALLBACKS = ("gemini-3.6-flash", "gemini-3.5-flash", "gemini-3.5-flash-lite",
                           "gemini-2.5-flash", "gemini-2.0-flash")
@@ -2329,7 +2336,7 @@ GEMINI_URL = "https://generativelanguage.googleapis.com/v1beta/models/{model}:ge
 GEMINI_TEMPERATURE = 0.65
 GEMINI_MAX_OUTPUT_TOKENS = 8192
 # Vercel 서버리스 maxDuration 30초 안에서 안전하게 끝나도록 전체 예산을 22초로 잡는다.
-GEMINI_TIMEOUT = float(os.environ.get("GEMINI_TIMEOUT", "22"))
+GEMINI_TIMEOUT = _env_num("GEMINI_TIMEOUT", 22)
 # 모델 한 번 시도에 쓸 수 있는 최대 시간. 한 모델이 늘어지면 다음 모델로 넘어갈 여지를 남긴다.
 GEMINI_ATTEMPT_TIMEOUT = 14.0
 
@@ -2338,7 +2345,7 @@ AI_MIN_PARAGRAPHS = 3
 AI_MIN_CHAPTER_CHARS = 700
 AI_TARGET_CHAPTER_CHARS = "1,800~2,200자(공백 제외 기준 1,600자 이상)"
 # 무료 등급 RPD(모델당 20회/일) 때문에 한 리포트의 호출 수를 3번 이하로 묶는다.
-AI_CHAPTERS_PER_CALL = int(os.environ.get("GEMINI_CHAPTERS_PER_CALL", "2"))
+AI_CHAPTERS_PER_CALL = _env_num("GEMINI_CHAPTERS_PER_CALL", 2, int)
 
 
 def gemini_available():
