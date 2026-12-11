@@ -1303,6 +1303,7 @@ def build_marriage(chart, name=None):
     # --- 3장: 대운 ---------------------------------------------------------
     dw_paras = []
     fav_used = False
+    star_dw_used = False
     for r in sorted(dws, key=lambda x: x.get("start_age", 0)):
         age = r.get("start_age") or 0
         bits = []
@@ -1312,10 +1313,13 @@ def build_marriage(chart, name=None):
         rels = [x for x in dict.fromkeys(rels) if x]
         if rels:
             bits.append(_join_kr(rels[:3]))
-        why = ", ".join(r["m_reasons"]) if r["m_reasons"] else "관계를 밀어붙이는 신호는 약한 구간"
-        if any(g in (r.get("stem_god"), r.get("branch_god")) for g in star["gods"]) and age <= 45:
+        star_in_dw = any(g in (r.get("stem_god"), r.get("branch_god")) for g in star["gods"])
+        if star_in_dw and age <= 45 and not star_dw_used:
+            star_dw_used = True
             tail = "배우자성이 대운으로 들어오는 구간이라 만남이 관계로 이어지는 문턱이 낮아집니다. 다만 기다리기만 하면 지나가므로, 이 10년에는 사람을 만나는 판을 넓히는 쪽에 힘을 써야 합니다."
-        elif any(g in (r.get("stem_god"), r.get("branch_god")) for g in star["gods"]):
+        elif star_in_dw and age <= 45:
+            tail = "인연의 별이 한 번 더 들어오는 구간입니다. 앞선 구간에서 놓친 것이 있다면 이 10년에 형태를 바꿔 다시 옵니다. 같은 실수를 반복하지 않으려면 그때 무엇이 걸렸는지를 먼저 적어 두세요."
+        elif star_in_dw:
             tail = "인연의 별은 들어오지만 삶의 틀이 이미 잡힌 시기라, 새로 시작하기보다 이미 있는 관계의 형태를 다시 정하는 쪽에 가깝습니다."
         elif any(x.startswith("충 일") for x in (r.get("relations") or [])):
             tail = "일지가 흔들리는 구간입니다. 관계가 들어오더라도 형태가 바뀌어 오니, 처음의 조건을 그대로 고집하면 오래가지 못합니다."
@@ -1330,7 +1334,8 @@ def build_marriage(chart, name=None):
 
     # --- 4장: 세운 ---------------------------------------------------------
     year_paras = []
-    for r in years:
+    used_year_tails = set()
+    for yi, r in enumerate(years):
         bits = []
         if r["star"]:
             bits.append(f"{r['star'][0]}{_josa(r['star'][0], '이')} 세운 지지에 직접 서서 배우자성을 정면으로 건드립니다")
@@ -1342,14 +1347,37 @@ def build_marriage(chart, name=None):
             bits.append(f"{r['stem_god']}·{r['branch_god']}의 기운이 관계의 방향을 정리합니다")
         prefix = f"대운 {r['daewoon']} 위에서 " if r["daewoon"] else ""
         if r["score"] >= 75 and not r["star"] and not r["star_hidden"] and not r["relations"]:
-            tail = ("새 인연의 신호는 약하지만 지수가 높은 해라, 이미 아는 사람과의 관계가 한 단계 깊어지기 좋습니다. "
-                    "새로 만나는 것보다 있던 인연을 다시 보는 쪽이 남습니다.")
+            tail = [
+                ("새 인연의 신호는 약하지만 지수가 높은 해라, 이미 아는 사람과의 관계가 한 단계 깊어지기 좋습니다. "
+                 "새로 만나는 것보다 있던 인연을 다시 보는 쪽이 남습니다."),
+                ("관계의 사건은 없는데 체감이 좋은 해입니다. 오래 연락이 끊긴 사람에게 먼저 안부를 넣어 보세요. "
+                 "그 연락이 예상 밖의 자리에서 다시 이어집니다."),
+                ("겉으로 조용한 해입니다. 대신 이 해에 만든 생활 습관이 다음 인연의 조건이 되니, "
+                 "사는 곳과 일하는 방식부터 정리해 두세요."),
+                ("지수가 높은데 배우자성이 직접 서지 않는 해입니다. 결혼을 서두르기보다 서로의 가족과 친구를 아는 사이가 되는 데 쓰세요."),
+            ][yi % 4]
         elif r["score"] >= 75:
-            tail = "관계를 다음 단계로 넘기는 논의가 자연스러운 해입니다. 만남 자체보다 '이 사람과 어떻게 살 것인가'를 꺼내 보세요."
+            tail = [
+                "관계를 다음 단계로 넘기는 논의가 자연스러운 해입니다. 만남 자체보다 '이 사람과 어떻게 살 것인가'를 꺼내 보세요.",
+                "주변의 인정이 따라오는 해입니다. 양가나 가까운 사람에게 관계를 말로 꺼내면 그 말이 관계를 단단하게 만듭니다.",
+                "결정을 미루다 놓치기 쉬운 해입니다. 이 해 안에 답을 내지 않으면 다음 후보까지 공백이 길어집니다.",
+                "관계의 속도가 갑자기 빨라지는 해입니다. 속도보다 서로의 생활 조건을 확인하는 순서를 지키세요.",
+            ][(yi + 1) % 4]
         elif r["score"] >= 65:
-            tail = "작은 약속을 지키는 일이 쌓여 관계의 방향이 잡히는 해입니다. 확정을 서두르지 않으면 다음 해가 편해집니다."
+            tail = [
+                "작은 약속을 지키는 일이 쌓여 관계의 방향이 잡히는 해입니다. 확정을 서두르지 않으면 다음 해가 편해집니다.",
+                "대화의 횟수가 관계의 질을 바꾸는 해입니다. 주에 한 번은 얼굴을 보거나 통화로 목소리를 확인하세요.",
+                "큰 사건보다 생활의 조건을 맞추는 해입니다. 돈과 일정의 기준을 이 해에 말로 합의해 두면 다음이 편합니다.",
+                "감정의 기복이 관계의 온도를 흔드는 해입니다. 기분이 가라앉은 날에 결정을 내리지 마세요.",
+            ][yi % 4]
         else:
             tail = "관계의 사건보다 서로의 생활 조건을 확인하는 대화가 남는 해입니다. 큰 결정은 한 해 미루는 편이 안전합니다."
+        if tail in used_year_tails:
+            tail += (f" {r['pillar']} 세운의 12운성은 {r['unseong']}{_ira(r['unseong'])} "
+                     + ("시작보다 마무리에 힘이 실리는 자리라, 이미 시작한 관계를 정리하는 쪽으로 쓰세요."
+                        if r["unseong"] in ("쇠", "병", "사", "묘", "절") else
+                        "앞으로 나아가는 자리라, 미뤄 둔 말을 이 해에 꺼내도 된다는 뜻입니다."))
+        used_year_tails.add(tail)
         year_paras.append(f"{r['year']}년({r['pillar']}) · 만 {r['age']}세 — " + prefix + ". ".join(bits) +
                           f". 관계 지수 {r['score']}점, 흐름은 '{_year_flow_label(r['score'])}' 쪽입니다. " + tail)
     best = max(years, key=lambda y: y["score"]) if years else None
@@ -2504,7 +2532,7 @@ def build_nature(chart, name=None):
         f"{ELEM_META.get(dom, {}).get('body', '')} 쪽으로 부담이 몰립니다. "
         "그래서 힘든 시기에 잠이 먼저 흔들리거나 소화가 먼저 멈추면, 그것은 몸이 아니라 일정의 문제입니다. "
         f"이럴 때 {ELEM_META.get(body_elem, {}).get('act', '쉬기')}을 일정에 먼저 넣으세요. "
-        f"반대로 컨디션이 좋은 날은 {ELEM_META.get(y_pri, {}).get('place', '')} 같은 자리에 있으면 집중이 오래 갑니다. "
+        "그리고 컨디션이 좋은 날에는 결정을 몰아넣지 말고 미뤄 둔 정리를 하세요. "
         "기질을 고치려 하기보다 몸이 편한 조건을 먼저 찾는 편이 이 사주에는 빠릅니다.")
 
     chapters = [
@@ -2559,9 +2587,8 @@ def build_nature(chart, name=None):
         f"보충은 거창할 필요가 없습니다. 이 사주에 필요한 {y_pri}의 결은 {ELEM_META.get(y_pri, {}).get('act', '작은 습관')} 쪽입니다. "
         f"{ELEM_META.get(y_pri, {}).get('place', '')}에서 보내는 시간, {ELEM_META.get(y_pri, {}).get('color', '')} 계열의 물건, "
         f"{ELEM_META.get(y_pri, {}).get('taste', '')}이 도는 식사처럼 하루 안에 넣을 수 있는 것부터 시작하세요. "
-        f"반대로 넘치는 {dom}의 기운은 {ELEM_EXCESS.get(dom, '같은 방식이 반복되면 피로가 됩니다')} "
-        "그래서 이 사주에서 가장 효과가 큰 변화는 새로운 것을 더하는 일이 아니라, 이미 넘치는 방식을 하루에 한 번 덜 쓰는 일입니다. "
-        "일주일만 기록해 보면 어느 시간대에 그 방식이 튀어나오는지 보입니다.")
+        f"그래서 이 사주에서 가장 효과가 큰 변화는 새로운 것을 더하는 일이 아니라, 이미 넘치는 {dom}의 방식을 하루에 한 번 덜 쓰는 일입니다. "
+        "일주일만 기록해 보면 어느 시간대에 그 방식이 튀어나오는지 보입니다. 기록만으로도 절반은 줄어듭니다.")
     elem_lines = []
     for e in sorted(engine.ELEMS, key=lambda x: -pct.get(x, 0)):
         p = pct.get(e, 0)
@@ -2575,9 +2602,11 @@ def build_nature(chart, name=None):
          "bullets": elem_lines})
 
     # --- 3장: 십성 ---------------------------------------------------------
+    flood_groups = {f["eg"][e] for e in (f["flows"] or [])[:2]}
+    top_note = (GROUP_META[top_grp]["shadow"] if top_grp in flood_groups else GROUP_EXCESS[top_grp])
     s1 = (f"십성은 재능의 목록이 아니라 에너지가 가는 순서입니다. 겉으로 드러난 자리와 지장간을 절반으로 쳐서 더하면, "
           f"가장 두꺼운 것은 {top_grp}({GROUP_META[top_grp]['kw']}) 세력 {top_n:.1f}입니다. "
-          f"{GROUP_META[top_grp]['work']}이 자연스럽게 살아납니다. {GROUP_EXCESS[top_grp]}")
+          f"{GROUP_META[top_grp]['work']}이 자연스럽게 살아납니다. {top_note}")
     s2 = ""
     if second_grp and ordered[1][1] > 0:
         tension = _tension(top_grp, second_grp)
@@ -2717,7 +2746,8 @@ def build_nature(chart, name=None):
         money = ("재성이 과하지도 부족하지도 않아, 돈은 재능보다 규칙에서 갈립니다. 들어온 돈을 어디에 둘지 정하는 일이 "
                  "버는 일보다 중요하고, 그 결정을 매달 미루면 숫자가 흐려집니다.")
     love = (f"관계에서는 {PALACE_LIKE.get(GOD_GROUP_OF.get(day_god, '비겁'), '서로의 속도를 맞추는 사이')}를 중요하게 봅니다. "
-            f"일지가 {day_unseong}{_ira(day_unseong)} {UNSEONG_SHARP.get(day_unseong, '')}")
+            f"일지 {day_branch}에 앉은 {day_god}{_josa(day_god, '이')} 그 방식을 정하고, "
+            f"{day_unseong}의 자리라 관계를 시작할 때보다 유지할 때 진가가 드러납니다.")
     if groups.get("식상", 0) >= 3:
         love += " 좋아하는 마음을 말과 행동으로 잘 표현하지만, 기분이 상하면 말이 먼저 나가 상처를 남깁니다."
     if groups.get("인성", 0) >= 3:
@@ -2768,10 +2798,11 @@ def build_nature(chart, name=None):
         sinsal_para += (f" 공망은 {', '.join(f['gongmang']['hits'])}에 걸려 있습니다. 그 자리의 일은 애써도 허무하게 돌아오니, "
                         "성과를 기대하기보다 정리하고 놓는 쪽에 쓰는 편이 낫습니다.")
     week3_para = (
-        f"이번 주에 바꿀 수 있는 것은 세 가지입니다. 첫째, {env['place']}에서 저녁 두 번을 보내세요. "
-        f"둘째, {env['color']} 계열의 물건 하나를 책상이나 가방에 두세요. 셋째, {ELEM_META.get(y_pri, {}).get('act', '짧은 산책')}")
+        f"이번 주에 바꿀 수 있는 것은 세 가지입니다. 첫째, 퇴근 뒤 집이나 방에서 {ELEM_META.get(y_pri, {}).get('color', '')} 계열의 조명을 켜 두세요. "
+        f"둘째, {ELEM_META.get(y_pri, {}).get('taste', '')}이 나는 차나 음식을 하루 한 번 드세요. "
+        "셋째, 하루 15분은 휴대폰을 뒤집어 두고 아무것도 하지 않는 시간을 만드세요")
     week3_para += (
-        "을 주 2회 일정에 적어 넣으세요. 셋 다 돈이 들지 않고, 이번 주 안에 시작할 수 있는 일입니다. "
+        ". 셋 다 돈이 들지 않고, 이번 주 안에 시작할 수 있는 일입니다. "
         "환경을 바꾸는 일은 기분 전환이 아니라 판단의 기준을 바꾸는 일이라, 같은 상황에서 다른 선택을 하게 만듭니다.")
     chapters.append(
         {"no": 6, "title": "나를 살리는 환경",
