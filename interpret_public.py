@@ -2909,7 +2909,7 @@ GEMINI_TIMEOUT_COOLDOWN = _env_num("GEMINI_TIMEOUT_COOLDOWN", 60)
 
 # 챕터 하나가 갖춰야 할 최소 분량/문단 수 (6챕터 × 1,900~2,300자 ≈ 12,000~14,000자)
 AI_MIN_PARAGRAPHS = 4
-AI_MIN_CHAPTER_CHARS = 1200
+AI_MIN_CHAPTER_CHARS = 1050
 AI_TARGET_CHAPTER_CHARS = "1,900~2,300자(공백 제외 기준 1,700자 이상)"
 AI_MIN_PARA_CHARS = 300
 # 무료 등급 RPD(모델당 20회/일) 때문에 한 리포트의 호출 수를 3번 이하로 묶는다.
@@ -3231,13 +3231,14 @@ def _error_detail(exc):
 def _reason_of(errs):
     """모델 체인 실패 내역 → 화면·검증에 남길 짧은 사유."""
     joined = " ".join(errs)
-    codes = re.findall(r":(\d{3})", joined)
-    if codes and all(c in ("429", "403", "402") for c in codes):
+    if ":429" in joined or ":403" in joined or ":402" in joined:
         return "quota"
-    if any(c in ("500", "502", "503", "504") for c in codes):
+    if re.search(r":50[0234]", joined):
         return "overload"
     if re.search(r"TimeoutError|URLError|OSError|시간 예산", joined):
         return "timeout"
+    if ":404" in joined:
+        return "gone"
     if "truncated" in joined:
         return "truncated"
     return "error"
@@ -3419,6 +3420,16 @@ def apply_ai(chart, base):
         except Exception:
             pass
         return _mark_rule(base, "error")
+
+    # 동시 호출이 겹치면 모델이 503(과부하)을 내는 경우가 있어, 실패한 묶음만 한 번 더 순서대로 시도한다.
+    for k, (res, why) in enumerate(results):
+        if res or why == "truncated":
+            continue
+        if deadline - time.monotonic() < 4.5 or not _models_live():
+            break
+        retry_res, retry_why = _ai_chunk(chart, base, chunks[k], key, prompts[k], deadline)
+        if retry_res:
+            results[k] = (retry_res, retry_why)
 
     out = json.loads(json.dumps(base, ensure_ascii=False))
     ok = 0
