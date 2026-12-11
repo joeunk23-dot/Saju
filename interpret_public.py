@@ -2897,9 +2897,9 @@ GEMINI_TEMPERATURE = 0.62
 GEMINI_MAX_OUTPUT_TOKENS = _env_num("GEMINI_MAX_OUTPUT_TOKENS", 32768, int)
 # Vercel 서버리스 maxDuration 30초 안에서 끝나는 전체 예산. 규칙 모드 결과는 이미 만들어져 있으므로
 # AI가 늦어지면 그만큼 손해다. 16초를 넘기면 다음 요청은 쿨다운된 모델을 건너뛰고 바로 답한다.
-GEMINI_TIMEOUT = _env_num("GEMINI_TIMEOUT", 16)
+GEMINI_TIMEOUT = _env_num("GEMINI_TIMEOUT", 14)
 # 모델 한 번 시도에 쓸 수 있는 최대 시간(챕터 2개 생성에 8~12초 걸린다).
-GEMINI_ATTEMPT_TIMEOUT = _env_num("GEMINI_ATTEMPT_TIMEOUT", 13.0)
+GEMINI_ATTEMPT_TIMEOUT = _env_num("GEMINI_ATTEMPT_TIMEOUT", 12.0)
 # 연결 자체가 막히거나 응답이 시작되지 않은 뒤에는 남은 모델을 짧게만 확인한다.
 GEMINI_PROBE_TIMEOUT = _env_num("GEMINI_PROBE_TIMEOUT", 4.5)
 # 429(무료 한도 소진)·404(모델 종료)를 확인한 모델은 이 시간 동안 다시 호출하지 않는다.
@@ -3448,7 +3448,8 @@ def apply_ai(chart, base):
 
     body = " ".join(p for ch in out["chapters"] for p in ch.get("paragraphs") or [])
     chars = len(re.sub(r"\s+", "", body))
-    if chars < max(1500, int((base.get("chars") or 0) * 0.9)):
+    # AI로 바꿨는데 전체 분량이 줄었으면(빈약한 챕터로 교체) 규칙 모드를 그대로 쓴다.
+    if chars < max(1500, int((base.get("chars") or 0) * 0.98)):
         return _mark_rule(base, "short")
     out["chars"] = chars
     out["mode"] = "gemini"
